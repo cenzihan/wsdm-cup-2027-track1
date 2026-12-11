@@ -186,6 +186,53 @@ cp .env.example .env
 
 3. Open `.env` in a text editor and paste your xAI key after `XAI_API_KEY=`. Leave `TEST_MODE=true`.
 
+To use a locally signed-in [Cursor Agent](https://cursor.com/docs/cli/acp) for research, set
+`NOTE_WRITER_BACKEND=cursor` in `.env` instead. Set `CURSOR_AGENT_PATH` if the Cursor Agent
+executable isn't on your PATH. The writer checks that the original post contains the target claim
+and independently verifies an exact quotation from a public source. A separate drafting session
+uses the verified excerpt with tools disabled. The writer attaches the verified citation and
+checks it before handing the note to X. The `TEST_MODE` setting controls test submissions.
+
+For the Track 1 production feed, set `TEST_MODE=false` after X admits the writer. Start with a
+bounded publication pilot:
+
+```bash
+uv run --extra video src/main.py --continuous --num-posts 100 --rolling-live --max-live-research 8 --live-notes-per-day 3 --max-live-notes 3
+```
+
+The first poll records existing candidates. Later polls rank fresh posts using public engagement,
+recent impression growth and research leads. Follower count has a small weight in the reach score.
+The optional `video` extra samples up to four frames from a short public X video or GIF. The writer
+uses sampled frames as search leads and requires independently verified sources for a note.
+
+With `--rolling-live`, research slots become available again 24 hours after each attempt.
+`--live-notes-per-day` adds a rolling publication cap. `--max-live-notes` caps all submissions
+in the local ledger, including ambiguous submissions until X confirms their status. A pilot can
+also be limited by using `--live-pilot-start` with a timezone-aware date, `--live-pilot-hours`,
+and `--max-live-pilot-research`. The attempt limits control usage volume. Check the provider's
+billing and credits separately.
+
+With `--live-resume-after-unconfirmed`, the writer resumes work on other posts when a complete X
+readback after 15 minutes still has no matching note. The affected post stays deduplicated and
+is reconciled if the original submission later appears.
+
+The writer journals decisions, media use, research time and verified source counts locally. It
+continues to check production ratings after the pilot cap. Set `CURSOR_DRAFT_MODEL=grok-4.7-medium`
+to use that model for the separate drafting stage on a Cursor account that supports it.
+
+For the eight-week scoring round, use `--scoring-start` with the scoring start time and a UTC
+offset, and `--scoring-grants` with a local path outside the repository. In this mode the pilot's
+default lifetime submission cap is replaced by a daily pacing target. The writer counts X-confirmed
+notes by week, aims for 35 each week, and adjusts the daily target for a shortfall. The writer stores
+rating status changes in the same local ledger.
+
+Before enabling research, verify new scoring credits in both billing dashboards, no purchased
+credit, and that automatic top-ups are off. The local grant file has `verified_at` (ISO 8601 with
+an offset), `scoring_grants_confirmed`, `auto_top_up_off`, `grok_gift_usd`, `x_gift_usd`,
+`grok_prepaid_usd`, and `x_prepaid_usd`. The writer keeps checking ratings before the window or
+while waiting for a valid grant check. Renew the file after verifying current billing. The file
+expires after 24 hours and the writer uses the verified credit to bound each research batch.
+
 #### A.3 Do a dry run
 
 A dry run fetches real posts and writes draft notes, but does not call the X API to submit the note. Use it to confirm everything is connected.

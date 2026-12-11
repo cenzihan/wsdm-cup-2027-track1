@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class ProposedNote(BaseModel):
@@ -25,6 +25,12 @@ class ProposedMisleadingNote(ProposedNote):
     misleading_tags: List[MisleadingTag]
 
 
+class MediaVariant(BaseModel):
+    url: str
+    content_type: str
+    bit_rate: int | None = None
+
+
 class Media(BaseModel):
     media_key: str
     media_type: str
@@ -34,6 +40,7 @@ class Media(BaseModel):
     width: Optional[int] = None
     duration_ms: Optional[int] = None
     view_count: Optional[int] = None
+    variants: list[MediaVariant] = Field(default_factory=list)
 
 
 class Post(BaseModel):
@@ -42,6 +49,11 @@ class Post(BaseModel):
     created_at: datetime
     text: str
     media: List[Media]
+    impressions: int = 0
+    likes: int = 0
+    reposts: int = 0
+    author_followers: int = 0
+    possibly_sensitive: bool = False
 
 
 class PostWithContext(BaseModel):
@@ -61,3 +73,6 @@ class NoteResult(BaseModel):
     error: Optional[str] = None
     post: Optional[PostWithContext] = None
     context_description: Optional[str] = None
+    reason_code: str | None = None
+    evidence_count: int = 0
+    media_input: str | None = None

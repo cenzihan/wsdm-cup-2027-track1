@@ -4,13 +4,18 @@ import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
 from typing import List
 
+import dotenv
 from cnapi.get_api_eligible_posts import get_posts_eligible_for_notes
 from cnapi.submit_note import submit_note
-from data_models import NoteResult, Post, PostWithContext
-import dotenv
+from data_models import NoteResult, PostWithContext
+from live_writer import run_live
+from note_writer.cursor_acp import cursor_command
 from note_writer.write_note import research_post_and_write_note
+from scoring import ScoringRun
 
 
 def _xurl_error_details(exc: Exception) -> str:
@@ -22,7 +27,12 @@ def _xurl_error_details(exc: Exception) -> str:
 
 def _check_setup() -> None:
     """Fail early, with a clear message, on the most common setup problems."""
-    if not os.getenv("XAI_API_KEY"):
+    if os.getenv("NOTE_WRITER_BACKEND", "xai") == "cursor":
+        try:
+            cursor_command()
+        except RuntimeError as exc:
+            sys.exit(str(exc))
+    elif not os.getenv("XAI_API_KEY"):
         sys.exit("XAI_API_KEY is not set. Copy .env.example to .env and fill in your xAI API key.")
     if shutil.which("xurl") is None:
         sys.exit("xurl is not installed, or its folder is not on your PATH. See step A.1 of the README.")
@@ -118,7 +128,7 @@ def main(
 
 if __name__ == "__main__":
     dotenv.load_dotenv()
-    parser = argparse.ArgumentParser(description="Run note‑writing bot once.")
+    parser = argparse.ArgumentParser(description="Run the Track 1 note writer.")
     parser.add_argument(
         "--num-posts", type=int, default=10, help="Number of posts to process"
     )
@@ -133,11 +143,62 @@ if __name__ == "__main__":
         default=1,
         help="Number of concurrent tasks to run",
     )
+    parser.add_argument("--continuous", action="store_true", help="Continuously run the production writer and check ratings")
+    parser.add_argument("--poll-seconds", type=int, default=180)
+    parser.add_argument("--max-live-research", type=int, default=18, help="Research attempts per past 24 hours with --rolling-live, otherwise lifetime")
+    parser.add_argument("--max-live-notes", type=int, help="Total production submissions in the local ledger (pilot default: 3)")
+    parser.add_argument("--rolling-live", action="store_true", help="Restore research capacity as attempts age out of the past 24 hours")
+    parser.add_argument("--live-notes-per-day", type=int, help="Additional production submission cap for the past 24 hours")
+    parser.add_argument("--live-resume-after-unconfirmed", action="store_true",
+                        help="Resume on other posts after reconciliation finds no note for an unconfirmed write for 15 minutes")
+    parser.add_argument("--live-pilot-start", type=datetime.fromisoformat, help="Start of a bounded live research pilot, ISO 8601 with offset")
+    parser.add_argument("--live-pilot-hours", type=int, default=48)
+    parser.add_argument("--max-live-pilot-research", type=int, default=12)
+    parser.add_argument("--scoring-start", type=datetime.fromisoformat,
+                        help="Start of the eight-week scoring window as ISO 8601 with UTC offset")
+    parser.add_argument("--scoring-grants", type=Path, help="Path to a current verification of the scoring credit grants")
+    parser.add_argument("--allow-recent-startup", action="store_true", help="Allow one initial-feed note when no fresh arrivals are available")
     args = parser.parse_args()
     _check_setup()
+    test_mode = os.getenv("TEST_MODE", "true").strip().lower() != "false"
+    if (args.scoring_start or args.scoring_grants) and not args.continuous:
+        parser.error("Scoring mode requires --continuous.")
+    if args.continuous:
+        if test_mode or args.dry_run or os.getenv("NOTE_WRITER_BACKEND") != "cursor":
+            parser.error("Continuous production requires TEST_MODE=false and NOTE_WRITER_BACKEND=cursor.")
+        if (not 1 <= args.num_posts <= 100 or args.max_live_research < 1
+                or (args.max_live_notes is not None and args.max_live_notes < 1) or args.poll_seconds < 60):
+            parser.error("Use 1–100 feed posts, positive limits and at least 60 seconds between polls.")
+        if args.live_notes_per_day is not None and not 1 <= args.live_notes_per_day <= 65:
+            parser.error("Use 1–65 notes per day, subject to the writer's X quota.")
+        pilot_start = None
+        scoring = None
+        if args.scoring_start is not None or args.scoring_grants is not None:
+            if (args.scoring_start is None or args.scoring_start.tzinfo is None
+                    or args.scoring_grants is None or args.live_pilot_start is not None
+                    or args.allow_recent_startup):
+                parser.error("Use a timezone-aware scoring start and a grants file with scoring mode.")
+            scoring = ScoringRun(args.scoring_start.timestamp(), args.scoring_grants, args.live_notes_per_day or 10)
+        if args.live_pilot_start is not None:
+            if args.live_pilot_start.tzinfo is None or min(args.live_pilot_hours, args.max_live_pilot_research) < 1:
+                parser.error("Use a timezone-aware pilot start and positive pilot limits.")
+            pilot_start = args.live_pilot_start.timestamp()
+        run_live(size=args.num_posts, interval=args.poll_seconds, research_limit=args.max_live_research,
+                 submission_limit=args.max_live_notes if scoring else (args.max_live_notes or 3),
+                 allow_recent_startup=args.allow_recent_startup,
+                 rolling=args.rolling_live or bool(scoring), submissions_per_day=args.live_notes_per_day,
+                 resume_after_unconfirmed=args.live_resume_after_unconfirmed,
+                 research_since=pilot_start,
+                 research_total=args.max_live_pilot_research if pilot_start is not None else None,
+                 cutoff=scoring.ends_at if scoring else (
+                     pilot_start + args.live_pilot_hours * 3600 if pilot_start is not None else None),
+                 scoring=scoring)
+        sys.exit(0)
+    if not test_mode and not args.dry_run:
+        parser.error("Use --continuous for production writes so submission and research limits apply.")
     main(
         num_posts=args.num_posts,
         dry_run=args.dry_run,
         concurrency=args.concurrency,
-        test_mode=os.getenv("TEST_MODE", "true").strip().lower() != "false",
+        test_mode=test_mode,
     )

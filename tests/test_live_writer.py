@@ -1,0 +1,152 @@
+import json
+import sqlite3
+import subprocess
+import unittest
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import live_writer
+from cnapi.get_api_eligible_posts import get_posts_eligible_for_notes
+from data_models import NoteResult, Post, PostWithContext, ProposedMisleadingNote
+from scoring import DAY_SECONDS, ScoringRun
+
+
+def candidate(post_id="100", impressions=0):
+    return PostWithContext(post=Post(post_id=post_id, author_id="1", text="The deadline is June 5.",
+                                     created_at=datetime.now(UTC), impressions=impressions, media=[]))
+
+
+class LiveWriterTest(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.execute(
+            "CREATE TABLE posts (post_id TEXT PRIMARY KEY, phase TEXT NOT NULL, "
+            "research_started REAL, note_id TEXT, rating_status TEXT, rating_details TEXT)"
+        )
+        live_writer._initialize(self.db)
+
+    def test_rolling_research_reopens_without_erasing_old_attempts(self):
+        with self.db:
+            self.db.execute("INSERT INTO posts (post_id, phase, research_started) VALUES ('old', 'skipped', 100)")
+        with patch("live_writer.time.time", return_value=86_501):
+            self.assertFalse(live_writer._reserve(self.db, "legacy", 1, 3))
+            self.assertTrue(live_writer._reserve(self.db, "young", 1, 3, rolling=True))
+            self.assertFalse(live_writer._reserve(self.db, "another", 1, 3, rolling=True))
+            self.assertEqual(self.db.execute("SELECT COUNT(research_started) FROM posts").fetchone(), (2,))
+
+    def test_ambiguous_submission_is_never_retried(self):
+        self.assertTrue(live_writer._reserve(self.db, "100", 8, 3))
+        result = NoteResult(note=ProposedMisleadingNote(post_id="100", note_text="Note", misleading_tags=[]))
+        with (
+            patch("live_writer.research_post_and_write_note", return_value=result),
+            patch("live_writer.submit_note", side_effect=OSError) as submit,
+        ):
+            live_writer._process(self.db, candidate())
+        submit.assert_called_once_with(result.note, test_mode=False)
+        self.assertFalse(live_writer._reserve(self.db, "100", 8, 3))
+        self.assertFalse(live_writer._reserve(self.db, "101", 8, 3, submissions_per_day=1))
+        self.assertEqual(self.db.execute("SELECT phase, outcome FROM posts").fetchone(),
+                         ("submitting", "submission_unconfirmed"))
+
+    def test_rolling_publication_slots_and_lifetime_cap(self):
+        with self.db:
+            self.db.execute("INSERT INTO posts (post_id, phase, submit_started) VALUES ('old', 'submitted', 100)")
+        with patch("live_writer.time.time", return_value=86_501):
+            self.assertFalse(live_writer._reserve(self.db, "new", 8, 1, submissions_per_day=1))
+            self.assertTrue(live_writer._reserve(self.db, "new", 8, 3, submissions_per_day=1))
+
+    def test_reconciliation_releases_only_for_other_posts(self):
+        with self.db:
+            self.db.execute("INSERT INTO posts (post_id, phase, submit_started) VALUES ('100', 'submitting', 50)")
+        with patch("live_writer._read_written_notes", return_value=[]), patch("live_writer.time.time", return_value=949):
+            live_writer._sync_status(self.db, resume_after_unconfirmed=True)
+            self.assertFalse(live_writer._reserve(self.db, "200", 8, 1))
+        with patch("live_writer._read_written_notes", return_value=[]), patch("live_writer.time.time", return_value=951):
+            live_writer._sync_status(self.db, resume_after_unconfirmed=True)
+            self.assertFalse(live_writer._reserve(self.db, "100", 8, 1))
+            self.assertTrue(live_writer._reserve(self.db, "200", 8, 1))
+        with patch("live_writer._read_written_notes", return_value=[{"id": "999", "info": {"post_id": "100"}}]):
+            live_writer._sync_status(self.db, resume_after_unconfirmed=True)
+        self.assertEqual(self.db.execute("SELECT phase, outcome FROM posts WHERE post_id='100'").fetchone(),
+                         ("submitted", "submitted"))
+
+    def test_submission_error_records_only_problem_metadata(self):
+        error = subprocess.CalledProcessError(
+            1, ["xurl"], output='{"type":"https://api.x.com/2/problems/invalid-request",'
+            '"title":"Invalid Request","detail":"payload text","errors":[{"parameters":{"text":["payload text"]}}]}',
+        )
+        self.assertEqual(live_writer._submission_problem(error),
+                         {"api_problem": "invalid-request", "api_title": "Invalid Request", "api_fields": ["text"]})
+
+    def test_scoring_guard_requires_fresh_gift_only_and_counts_reserved_work(self):
+        start = datetime(2026, 12, 12, tzinfo=UTC).timestamp()
+        with TemporaryDirectory() as folder:
+            path = Path(folder, "grant.json")
+            scoring = ScoringRun(start, path)
+            self.assertEqual(scoring.grant_hold(self.db, start - 1), "before_scoring")
+            self.assertEqual(scoring.grant_hold(self.db, start), "grant_verification_unavailable")
+            lease = {"verified_at": datetime.fromtimestamp(start, UTC).isoformat(),
+                     "scoring_grants_confirmed": True, "auto_top_up_off": True,
+                     "grok_gift_usd": 5.75, "x_gift_usd": 100, "grok_prepaid_usd": 1, "x_prepaid_usd": 0}
+            path.write_text(json.dumps(lease), encoding="utf-8")
+            self.assertEqual(scoring.grant_hold(self.db, start + 1), "grant_verification_insufficient")
+            path.write_text(json.dumps({**lease, "grok_prepaid_usd": 0}), encoding="utf-8")
+            with patch("live_writer.time.time", return_value=start + 1):
+                self.assertTrue(live_writer._reserve(self.db, "100", 10, None, scoring=scoring))
+                self.assertFalse(live_writer._reserve(self.db, "101", 10, None, scoring=scoring))
+            self.assertEqual(scoring.grant_hold(self.db, start + DAY_SECONDS), "grant_verification_expired")
+            self.assertEqual(scoring.grant_hold(self.db, scoring.ends_at), "scoring_ended")
+
+    def test_scoring_counts_notes_by_confirmed_creation_time_and_paces_a_shortfall(self):
+        start = datetime(2026, 12, 12, tzinfo=UTC).timestamp()
+        scoring = ScoringRun(start, Path("unused.json"))
+        notes = [(start - 1, "currently_rated_helpful"), (start, "currently_rated_helpful"),
+                 (start + 1, "currently_rated_not_helpful"), (start + DAY_SECONDS * 7, "needs_more_ratings")]
+        with self.db:
+            self.db.executemany("INSERT INTO posts (post_id, phase, note_id, rating_status) VALUES (?, 'submitted', ?, ?)",
+                                [(str(i), str((int(when * 1000) - 1288834974657) << 22), status)
+                                 for i, (when, status) in enumerate(notes)])
+        weeks = scoring.totals(self.db)
+        self.assertEqual(weeks[0], {"submitted": 2, "crh": 1, "crnh": 1, "pending": 0})
+        self.assertEqual(weeks[1], {"submitted": 1, "crh": 0, "crnh": 0, "pending": 1})
+        self.assertEqual(scoring.daily_target(0, 0, start), 5)
+        self.assertEqual(scoring.daily_target(0, 18, start + 5 * DAY_SECONDS), 9)
+        self.assertEqual(scoring.daily_target(0, 18, start + 6 * DAY_SECONDS), 10)
+
+    def test_pilot_attempt_cap_and_cutoff(self):
+        with patch("live_writer.time.time", return_value=200):
+            self.assertTrue(live_writer._reserve(self.db, "first", 8, 3, research_since=150, research_total=1))
+            self.assertFalse(live_writer._reserve(self.db, "second", 8, 3, research_since=150, research_total=1))
+            self.assertFalse(live_writer._reserve(self.db, "expired", 8, 3, cutoff=200))
+
+    def test_growth_uses_elapsed_time(self):
+        with patch("live_writer.time.time", side_effect=[100, 220]):
+            self.assertEqual(live_writer._feed_growth(self.db, [candidate(impressions=50)]), {})
+            self.assertEqual(live_writer._feed_growth(self.db, [candidate(impressions=250)]), {"100": 100.0})
+
+    def test_notes_pagination(self):
+        pages = [{"data": [{"id": "5"}], "meta": {"next_token": "a+b"}}, {"data": [{"id": "4"}]}]
+        with patch("live_writer.run_xurl", side_effect=pages) as requests:
+            self.assertEqual([note["id"] for note in live_writer._read_written_notes()], ["5", "4"])
+        self.assertIn("pagination_token=a%2Bb", requests.call_args.args[0][-1])
+
+    def test_scoring_feed_pagination_deduplicates_posts(self):
+        first = {"id": "100", "author_id": "1", "created_at": "2026-12-12T04:00:00Z", "text": "A fact"}
+        pages = [{"data": [first], "meta": {"next_token": "a+b"}},
+                 {"data": [first, {**first, "id": "200"}]}]
+        with patch("cnapi.get_api_eligible_posts.run_xurl", side_effect=pages) as requests:
+            items = get_posts_eligible_for_notes(max_results=100, test_mode=False, pages=2)
+        self.assertEqual([item.post.post_id for item in items], ["100", "200"])
+        self.assertIn("test_mode=false", requests.call_args.args[0][-1])
+        self.assertIn("pagination_token=a%2Bb", requests.call_args.args[0][-1])
+
+    def test_worker_lock_released_on_exit(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder, "worker.lock")
+            with live_writer._single_worker(path), self.assertRaises(RuntimeError), live_writer._single_worker(path):
+                self.fail("A second worker got the lock.")
+            with live_writer._single_worker(path):
+                self.assertTrue(path.exists())

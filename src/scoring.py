@@ -1,0 +1,85 @@
+"""Track scoring weeks and gate model calls against recently verified grants."""
+
+import json
+import math
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+DAY_SECONDS = 86_400
+_WEEK_SECONDS = 7 * DAY_SECONDS
+_WEEKS = 8
+_WEEKLY_TARGET = 35
+_X_EPOCH_MS = 1288834974657
+_GRANT_CHECK_SECONDS = DAY_SECONDS
+# Reserve room for unreported provider usage. Cursor's exact cost is only available
+# in the billing ledger, so the amount below determines a batch limit.
+_GRANT_RESERVE_USD = 5
+_GROK_RESEARCH_ALLOWANCE_USD = 0.55
+
+
+def note_timestamp(note_id: str) -> float:
+    return ((int(note_id) >> 22) + _X_EPOCH_MS) / 1000
+
+
+@dataclass(frozen=True)
+class ScoringRun:
+    starts_at: float
+    grants_file: Path
+    publication_cap: int = 10
+
+    @property
+    def ends_at(self) -> float:
+        return self.starts_at + _WEEKS * _WEEK_SECONDS
+
+    def week_index(self, now: float) -> int | None:
+        if self.starts_at <= now < self.ends_at:
+            return int((now - self.starts_at) // _WEEK_SECONDS)
+        return None
+
+    def totals(self, db: sqlite3.Connection) -> list[dict[str, int]]:
+        weeks = [{"submitted": 0, "crh": 0, "crnh": 0, "pending": 0} for _ in range(_WEEKS)]
+        rows = db.execute("SELECT note_id, rating_status FROM posts WHERE phase='submitted' AND note_id IS NOT NULL")
+        for note_id, status in rows:
+            if not note_id.isdigit():
+                continue
+            index = self.week_index(note_timestamp(note_id))
+            if index is None:
+                continue
+            week = weeks[index]
+            bucket = {"currently_rated_helpful": "crh",
+                      "currently_rated_not_helpful": "crnh"}.get((status or "").casefold(), "pending")
+            week["submitted"] += 1
+            week[bucket] += 1
+        return weeks
+
+    def daily_target(self, index: int, week_count: int, now: float) -> int:
+        remaining_days = max(1, math.ceil((self.starts_at + (index + 1) * _WEEK_SECONDS - now) / DAY_SECONDS))
+        needed = math.ceil(max(0, _WEEKLY_TARGET - week_count) / remaining_days)
+        return min(self.publication_cap, max(5, needed))
+
+    def grant_hold(self, db: sqlite3.Connection, now: float) -> str | None:
+        if self.week_index(now) is None:
+            return "before_scoring" if now < self.starts_at else "scoring_ended"
+        try:
+            lease = json.loads(self.grants_file.read_text(encoding="utf-8"))
+            verified_at = datetime.fromisoformat(lease["verified_at"])
+            if verified_at.tzinfo is None:
+                return "grant_verification_unavailable"
+            verified = verified_at.timestamp()
+            grok = float(lease["grok_gift_usd"])
+            x = float(lease["x_gift_usd"])
+            grok_prepaid = float(lease["grok_prepaid_usd"])
+            x_prepaid = float(lease["x_prepaid_usd"])
+        except (OSError, KeyError, TypeError, ValueError, OverflowError):
+            return "grant_verification_unavailable"
+        if not (self.starts_at - _GRANT_CHECK_SECONDS <= verified <= now < verified + _GRANT_CHECK_SECONDS):
+            return "grant_verification_expired"
+        if (lease.get("scoring_grants_confirmed") is not True or lease.get("auto_top_up_off") is not True
+                or not math.isfinite(grok) or not math.isfinite(x) or grok <= _GRANT_RESERVE_USD or x <= 0
+                or grok_prepaid != 0 or x_prepaid != 0):
+            return "grant_verification_insufficient"
+        slots = int((grok - _GRANT_RESERVE_USD) / _GROK_RESEARCH_ALLOWANCE_USD)
+        attempts = db.execute("SELECT COUNT(*) FROM posts WHERE research_started >= ?", (verified,)).fetchone()[0]
+        return "grant_batch_limit" if attempts >= slots else None

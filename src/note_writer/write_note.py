@@ -1,5 +1,12 @@
+import os
+import re
+from urllib.parse import urlsplit
+
 from data_models import MisleadingTag, NoteResult, PostWithContext, ProposedMisleadingNote
+from note_writer.cursor_writer import research_and_write_with_cursor
 from note_writer.llm_util import get_grok_search_json_response
+from note_writer.post_video import load_post_video
+from note_writer.public_urls import load_post_photo
 
 NO_NOTE_NEEDED = "NO NOTE NEEDED"
 NOT_ENOUGH_EVIDENCE = "NOT ENOUGH EVIDENCE"
@@ -91,6 +98,22 @@ Post text:
 ```
 """
 
+    if post_with_context.post.media:
+        description += "The original post has attached media. Rely only on attachments actually provided.\n"
+    source_links = []
+    for suggestion in post_with_context.suggested_source_links_with_counts[:5]:
+        url = str(suggestion.get("url", ""))
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            continue
+        match = re.fullmatch(r"/(?:[A-Za-z0-9_]+/status|i/web/status)/(\d+)/?", parts.path)
+        if parts.scheme == "https" and parts.hostname in {"x.com", "twitter.com", "www.x.com", "www.twitter.com"} and match:
+            source_links.append(f"https://x.com/i/web/status/{match[1]}")
+    if source_links:
+        description += "Suggested public links are unverified discovery leads. Verify their claims independently.\n"
+        description += "\n".join(dict.fromkeys(source_links)) + "\n"
+
     return description
 
 
@@ -98,15 +121,39 @@ def research_post_and_write_note(
     post_with_context: PostWithContext,
 ) -> NoteResult:
     post_with_context_description = _get_post_with_context_description_for_prompt(post_with_context)
+    media_input = None
 
     try:
-        note_prompt = _get_prompt_for_note_writing(post_with_context_description)
-        response = get_grok_search_json_response(note_prompt, NOTE_RESPONSE_SCHEMA)
+        if os.getenv("NOTE_WRITER_BACKEND", "xai") == "cursor":
+            post = post_with_context.post
+            image = None
+            if post.media and not post.possibly_sensitive:
+                media = next((m for m in post.media if m.media_type == "photo" and m.url), post.media[0])
+                if media.media_type == "photo" and media.url:
+                    image = load_post_photo(media.url)
+                    media_input = "photo" if image else "photo_unavailable"
+                elif media.media_type in {"video", "animated_gif"}:
+                    image = load_post_video(media)
+                    media_input = "video_frames" if image else "video_unavailable"
+                if media_input == "video_frames":
+                    post_with_context_description += "The supplied image is a contact sheet of sampled frames, with no audio.\n"
+            related = {"quoted_post": post_with_context.quoted_post, "reply_to": post_with_context.in_reply_to_post}
+            response = research_and_write_with_cursor(
+                post.text, post_with_context_description, image=image,
+                visible_context={name: item.text for name, item in related.items() if item is not None},
+            )
+        else:
+            note_prompt = _get_prompt_for_note_writing(post_with_context_description)
+            response = get_grok_search_json_response(note_prompt, NOTE_RESPONSE_SCHEMA)
     except Exception as e:
-        return NoteResult(post=post_with_context, error=str(e), context_description=post_with_context_description)
+        reason = "research_timeout" if isinstance(e, TimeoutError) else "research_error"
+        return NoteResult(post=post_with_context, error=str(e), context_description=post_with_context_description,
+                          reason_code=reason, media_input=media_input)
 
     if response["decision"] != "WRITE NOTE":
-        return NoteResult(post=post_with_context, refusal=response["decision"], context_description=post_with_context_description)
+        return NoteResult(post=post_with_context, refusal=response["decision"],
+                          context_description=post_with_context_description,
+                          reason_code=response.get("reason"), media_input=media_input)
 
     if not response["misleading_tags"]:
         return NoteResult(post=post_with_context, error="Model wrote a note but chose no misleading tags.", context_description=post_with_context_description)
@@ -119,4 +166,6 @@ def research_post_and_write_note(
             misleading_tags=[MisleadingTag(tag) for tag in response["misleading_tags"]],
         ),
         context_description=post_with_context_description,
+        evidence_count=response.get("evidence_count", 0),
+        media_input=media_input,
     )

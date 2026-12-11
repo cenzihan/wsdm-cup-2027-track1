@@ -1,0 +1,174 @@
+"""Validate publicly reachable citation URLs before submitting notes to X."""
+
+import http.client
+import ipaddress
+import re
+import socket
+import ssl
+from functools import lru_cache
+from html.parser import HTMLParser
+from unicodedata import normalize
+from urllib.parse import urljoin, urlsplit
+
+import requests
+
+_TLS = ssl.create_default_context()
+_REDIRECTS = {301, 302, 303, 307, 308}
+_MAX_PAGE_BYTES = 1_500_000
+_DNS_RESOLVERS = ("https://1.1.1.1/dns-query", "https://dns.google/resolve")
+
+
+def comparable_text(text: str) -> str:
+    return " ".join(normalize("NFKC", text).casefold().split())
+
+
+class _PageText(HTMLParser):
+    _hidden = {"script", "style", "template", "noscript", "head"}
+    _blocks = {"article", "blockquote", "br", "div", "h1", "h2", "h3", "li", "p", "section", "td"}
+
+    def __init__(self):
+        super().__init__()
+        self.parts: list[str] = []
+        self.hidden: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self._hidden:
+            self.hidden.append(tag)
+        elif not self.hidden and tag in self._blocks:
+            self.parts.append(" ")
+
+    def handle_endtag(self, tag):
+        if self.hidden and tag == self.hidden[-1]:
+            self.hidden.pop()
+        elif not self.hidden and tag in self._blocks:
+            self.parts.append(" ")
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.parts.append(data)
+
+
+@lru_cache(maxsize=256)
+def _public_addresses(host: str) -> tuple[str, ...]:
+    # Ask a public resolver over HTTPS, including on networks that require the system proxy.
+    # Only the resolver request uses the proxy; source connections still pin a public address.
+    with requests.Session() as session:
+        for resolver in _DNS_RESOLVERS:
+            try:
+                for query_type, record_type in (("A", 1), ("AAAA", 28)):
+                    response = session.get(
+                        resolver, params={"name": host, "type": query_type},
+                        headers={"Accept": "application/dns-json"}, timeout=5, allow_redirects=False,
+                    )
+                    response.raise_for_status()
+                    answer = response.json()
+                    if answer.get("Status") not in (0, 3):
+                        raise ValueError("The public resolver could not process the query")
+                    addresses = tuple(dict.fromkeys(
+                        row["data"] for row in answer.get("Answer", []) if row.get("type") == record_type
+                    ))
+                    if addresses:
+                        parsed = (ipaddress.ip_address(ip) for ip in addresses)
+                        return addresses if all(ip.is_global and not ip.is_multicast for ip in parsed) else ()
+                return ()
+            except (requests.RequestException, KeyError, ValueError):
+                continue
+    return ()
+
+
+def _url_connection(url: str) -> tuple[str, int, tuple[str, ...], str]:
+    parts = urlsplit(url)
+    if parts.scheme not in ("https", "http") or not parts.hostname:
+        raise ValueError("Expected an HTTP URL")
+    if parts.username is not None or parts.password is not None or "\\" in url:
+        raise ValueError("Unexpected URL credentials or escape")
+    port = 443 if parts.scheme == "https" else 80
+    if parts.port not in (None, port):
+        raise ValueError("Unexpected URL port")
+    hostname = parts.hostname.encode("idna").decode("ascii").lower().rstrip(".")
+    if not re.fullmatch(r"[a-z0-9.-]+\.[a-z][a-z0-9-]*", hostname):
+        raise ValueError("Expected a public domain name")
+    addresses = _public_addresses(hostname)
+    if not addresses:
+        raise ValueError("URL does not resolve to a public address")
+    path = parts.path or "/"
+    if parts.query:
+        path += "?" + parts.query
+    return hostname, port, addresses, path
+
+
+def _get(url: str, *, read_text: bool) -> tuple[int, str | None, str]:
+    host, port, addresses, path = _url_connection(url)
+    # Connect to a verified IP to avoid DNS changing between validation and access.
+    for ip in addresses[:2]:
+        try:
+            with socket.create_connection((ip, port), timeout=5) as connection:
+                client = http.client.HTTPConnection(host, port, timeout=5)
+                client.sock = _TLS.wrap_socket(connection, server_hostname=host) if port == 443 else connection
+                try:
+                    client.request("GET", path, headers={"Host": host, "Connection": "close", "Accept-Encoding": "identity"})
+                    with client.getresponse() as response:
+                        content = ""
+                        media_type = response.headers.get_content_type()
+                        if read_text and response.status == 200 and media_type in {"text/html", "text/plain", "application/xhtml+xml"}:
+                            encoding = response.headers.get_content_charset() or "utf-8"
+                            content = response.read(_MAX_PAGE_BYTES).decode(encoding, errors="replace")
+                            if media_type != "text/plain":
+                                parser = _PageText()
+                                parser.feed(content)
+                                content = "".join(parser.parts)
+                        return response.status, response.getheader("Location"), content
+                finally:
+                    client.close()
+        except OSError:
+            continue
+    raise OSError("Public URL did not respond")
+
+
+def _resolve_page(url: str, *, read_text: bool) -> tuple[str, str] | None:
+    try:
+        for _ in range(5):
+            status, location, content = _get(url, read_text=read_text)
+            if status not in _REDIRECTS or not location:
+                return (url, content) if status == 200 else None
+            url = urljoin(url, location)
+    except (OSError, ValueError, LookupError, http.client.HTTPException):
+        return None
+    return None
+
+
+def returns_http_200(url: str) -> bool:
+    return _resolve_page(url, read_text=False) is not None
+
+
+def verify_quotation(url: str, excerpt: str) -> str | None:
+    """Return the final citation URL when the fetched page contains the quote."""
+    quote = comparable_text(excerpt)
+    if not 30 <= len(quote) <= 450:
+        return None
+    page = _resolve_page(url, read_text=True)
+    if page is None:
+        return None
+    final_url, content = page
+    return final_url if quote in comparable_text(content) else None
+
+
+def load_post_photo(url: str) -> tuple[str, bytes] | None:
+    """Read a small, publicly served X attachment for the research session only."""
+    parts = urlsplit(url)
+    if parts.scheme != "https" or parts.netloc != "pbs.twimg.com" or not re.fullmatch(r"/media/[\w.-]+", parts.path):
+        return None
+    photo = f"https://pbs.twimg.com{parts.path}?format=jpg&name=small"
+    try:
+        with requests.get(photo, stream=True, allow_redirects=False, timeout=(5, 8)) as response:
+            media_type = response.headers.get("Content-Type", "").split(";", 1)[0]
+            if response.status_code != 200 or media_type not in {"image/jpeg", "image/png", "image/webp"}:
+                return None
+            data = bytearray()
+            for chunk in response.iter_content(16_384):
+                data.extend(chunk)
+                if len(data) > 512_000:
+                    return None
+            return (media_type, bytes(data)) if data else None
+    except requests.RequestException:
+        return None

@@ -1,5 +1,6 @@
 from datetime import datetime
 from typing import Dict, List
+from urllib.parse import urlencode
 
 from cnapi.xurl_util import run_xurl
 
@@ -7,7 +8,7 @@ from data_models import Media, Post, PostWithContext
 
 
 def _fetch_posts_eligible_for_notes(
-    max_results: int = 2, test_mode: bool = True
+    max_results: int = 2, test_mode: bool = True, pagination_token: str | None = None
 ) -> dict:
     """
     Fetch posts eligible for notes by calling the Community Notes API.
@@ -22,17 +23,22 @@ def _fetch_posts_eligible_for_notes(
         "/2/notes/search/posts_eligible_for_notes"
         f"?test_mode={'true' if test_mode else 'false'}"
         f"&max_results={max_results}"
-        "&tweet.fields=author_id,created_at,referenced_tweets,media_metadata,note_tweet,note_request_suggestions,suggested_source_links_with_counts"
-        "&expansions=attachments.media_keys,referenced_tweets.id,referenced_tweets.id.attachments.media_keys"
+        "&tweet.fields=author_id,created_at,referenced_tweets,media_metadata,note_tweet,note_request_suggestions,suggested_source_links_with_counts,public_metrics,possibly_sensitive"
+        "&expansions=author_id,attachments.media_keys,referenced_tweets.id,referenced_tweets.id.attachments.media_keys"
+        "&user.fields=public_metrics"
         "&media.fields=alt_text,duration_ms,height,media_key,preview_image_url,public_metrics,type,url,width,variants"
     )
+    if pagination_token:
+        path += "&" + urlencode({"pagination_token": pagination_token})
     cmd = [
         "xurl",
         path,
     ]
     return run_xurl(cmd)
 
-def _parse_individual_post(item: Dict, media_by_key: Dict[str, Dict]) -> Post:
+def _parse_individual_post(
+    item: Dict, media_by_key: Dict[str, Dict], followers_by_id: Dict[str, int]
+) -> Post:
     media_objs: List[Media] = []
     media_keys = item.get("attachments", {}).get("media_keys", [])
 
@@ -42,11 +48,12 @@ def _parse_individual_post(item: Dict, media_by_key: Dict[str, Dict]) -> Post:
             media_objs.append(media_obj)
 
     text = item["text"]
-    note_tweet_text = item.get("note_tweet", {}).get("text", "")
+    note_tweet_text = (item.get("note_tweet") or {}).get("text", "")
     if note_tweet_text:
         text = note_tweet_text
 
-    post = Post(
+    metrics = item.get("public_metrics") or {}
+    return Post(
         post_id=item["id"],
         author_id=item["author_id"],
         created_at=datetime.fromisoformat(
@@ -54,8 +61,12 @@ def _parse_individual_post(item: Dict, media_by_key: Dict[str, Dict]) -> Post:
         ),
         text=text,
         media=media_objs,
+        impressions=metrics.get("impression_count") or 0,
+        likes=metrics.get("like_count") or 0,
+        reposts=metrics.get("repost_count") or 0,
+        author_followers=followers_by_id.get(item["author_id"], 0),
+        possibly_sensitive=bool(item.get("possibly_sensitive")),
     )
-    return post
 
 
 def _parse_posts_eligible_response(resp: Dict) -> List[PostWithContext]:
@@ -69,19 +80,24 @@ def _parse_posts_eligible_response(resp: Dict) -> List[PostWithContext]:
     Returns:
         A list of `Post` objects, each containing associated `Media` objects if available.
     """
-    includes_media = resp.get("includes", {}).get("media", [])
-    media_by_key = {m["media_key"]: m for m in includes_media}
-
-    includes_posts = resp.get("includes", {}).get("tweets", [])
+    if "data" not in resp and (resp.get("errors") or resp.get("title")):
+        raise RuntimeError(str(resp.get("title") or resp["errors"]))
+    includes = resp.get("includes") or {}
+    media_by_key = {
+        m["media_key"]: {**m, "media_type": m.get("media_type") or m["type"]}
+        for m in includes.get("media", [])
+    }
+    includes_posts = includes.get("tweets", [])
     posts_by_id = {t["id"]: t for t in includes_posts}
-
-    # rename type field to media_type to avoid name conflict with type
-    for media_obj in media_by_key.values():
-        media_obj["media_type"] = media_obj.pop("type")
-
-    posts: List[Post] = []
+    followers_by_id = {
+        u["id"]: (u.get("public_metrics") or {}).get("followers_count") or 0
+        for u in includes.get("users", [])
+    }
+    posts: List[PostWithContext] = []
     for item in resp.get("data", []):
-        post = _parse_individual_post(item, media_by_key)
+        if any(ref["type"] not in ("quoted", "replied_to") for ref in item.get("referenced_tweets", [])):
+            continue
+        post = _parse_individual_post(item, media_by_key, followers_by_id)
 
         # What people who requested a note on this post suggested. These are un-vetted user input.
         # They are stored on PostWithContext but not yet used by the note writer; to use them,
@@ -99,7 +115,7 @@ def _parse_posts_eligible_response(resp: Dict) -> List[PostWithContext]:
                     print(f"For post {post.post_id}, referenced post {referenced_post_id} not found in posts_by_id; skipping.")
                     continue
                 referenced_post_item = posts_by_id[referenced_post_id]
-                referenced_post = _parse_individual_post(referenced_post_item, media_by_key)
+                referenced_post = _parse_individual_post(referenced_post_item, media_by_key, followers_by_id)
 
                 if ref["type"] == "quoted":
                     assert quoted_post is None, "Multiple quoted posts found in a single post"
@@ -123,7 +139,7 @@ def _parse_posts_eligible_response(resp: Dict) -> List[PostWithContext]:
 
 
 def get_posts_eligible_for_notes(
-    max_results: int = 2, test_mode: bool = True
+    max_results: int = 2, test_mode: bool = True, *, pages: int = 1
 ) -> List[PostWithContext]:
     """
     Get posts eligible for notes by calling the Community Notes API.
@@ -132,6 +148,15 @@ def get_posts_eligible_for_notes(
     Returns:
         A list of `Post` objects.
     """
-    return _parse_posts_eligible_response(
-        _fetch_posts_eligible_for_notes(max_results, test_mode)
-    )
+    unique = {}
+    seen_tokens = set()
+    token = None
+    for _ in range(pages):
+        response = _fetch_posts_eligible_for_notes(max_results, test_mode, token)
+        for item in _parse_posts_eligible_response(response):
+            unique.setdefault(item.post.post_id, item)
+        token = (response.get("meta") or {}).get("next_token")
+        if not token or token in seen_tokens:
+            break
+        seen_tokens.add(token)
+    return list(unique.values())
