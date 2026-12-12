@@ -118,6 +118,19 @@ class LiveWriterTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT phase, outcome, claim_opinion_score FROM posts").fetchone(),
                          ("skipped", "claim_opinion_nonpositive", -0.1))
 
+    def test_scoring_requires_a_returned_evaluation_before_publishing(self):
+        self.assertTrue(live_writer._reserve(self.db, "100", 8, None))
+        result = NoteResult(note=ProposedMisleadingNote(post_id="100", note_text="Verified draft", misleading_tags=[]))
+        with (
+            patch("live_writer.research_post_and_write_note", return_value=result),
+            patch("live_writer.run_xurl", return_value={"data": {}}),
+            patch("live_writer.submit_note") as submit,
+        ):
+            self.assertFalse(live_writer._process(self.db, candidate(), evaluate=True))
+        submit.assert_not_called()
+        self.assertEqual(self.db.execute("SELECT phase, outcome, claim_opinion_score FROM posts").fetchone(),
+                         ("skipped", "claim_opinion_unavailable", None))
+
     def test_reconciliation_releases_only_for_other_posts(self):
         with self.db:
             self.db.execute("INSERT INTO posts (post_id, phase, submit_started) VALUES ('100', 'submitting', 50)")

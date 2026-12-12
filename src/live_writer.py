@@ -225,13 +225,15 @@ def _process(db: sqlite3.Connection, item: PostWithContext, *, max_age_seconds: 
         return False
     if evaluate:
         score = _claim_opinion_score(result.note)
-        if score is not None:
-            with db:
-                db.execute("UPDATE posts SET claim_opinion_score=? WHERE post_id=?", (score, post_id))
-            _log("claim_opinion", post_id=post_id, score=score)
-            if score <= 0:
-                record("skipped", "claim_opinion_nonpositive")
-                return False
+        if score is None:
+            record("skipped", "claim_opinion_unavailable")
+            return False
+        with db:
+            db.execute("UPDATE posts SET claim_opinion_score=? WHERE post_id=?", (score, post_id))
+        _log("claim_opinion", post_id=post_id, score=score)
+        if score <= 0:
+            record("skipped", "claim_opinion_nonpositive")
+            return False
     if not 0 <= _age(item) <= max_age_seconds:
         record("skipped", "aged_out")
         _log("aged_out", post_id=post_id)
