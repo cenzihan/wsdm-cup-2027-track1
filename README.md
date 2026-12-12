@@ -221,7 +221,9 @@ continues to check production ratings after the pilot cap. Set `CURSOR_DRAFT_MOD
 to use that model for the separate drafting stage on a Cursor account that supports it.
 
 For the eight-week scoring round, use `--scoring-start` with the scoring start time and a UTC
-offset, and `--scoring-grants` with a local path outside the repository. In this mode the pilot's
+offset, and `--scoring-grants` with a local path outside the repository. For WSDM Cup 2027,
+use `--scoring-start 2026-12-12T00:00:00Z` to match the [official leaderboard](https://noteagents.org/scripts/leaderboard.py).
+In this mode the pilot's
 default lifetime submission cap is replaced by a daily pacing target. The writer counts X-confirmed
 notes by week, aims for 35 each week, and adjusts the daily target for a shortfall. The writer stores
 rating status changes in the same local ledger.
@@ -236,6 +238,7 @@ expires after 24 hours and the writer uses the verified credit to bound each res
 
 To use a competition credit grant on the Grok API team, set `NOTE_WRITER_BACKEND=xai-verified`
 with an `XAI_API_KEY` from that team. Confirm the team's monthly invoiced billing limit is $0.
+`grok_postpaid_limit_usd` must be set to `0` in the local grant file for this backend.
 `WSDM_GROK_MODEL` defaults to `grok-4.3` and must be permitted by the key. This backend uses
 Grok Web Search, verifies exact quotations locally, and makes a separate tool-free drafting
 request. The writer logs reported costs in USD ticks (10 billion ticks per US dollar).

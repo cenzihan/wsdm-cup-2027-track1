@@ -136,6 +136,19 @@ class LiveWriterTest(unittest.TestCase):
         self.assertEqual(scoring.daily_target(0, 18, start + 5 * DAY_SECONDS), 9)
         self.assertEqual(scoring.daily_target(0, 18, start + 6 * DAY_SECONDS), 10)
 
+    def test_direct_grok_scoring_requires_zero_postpaid_limit(self):
+        start = datetime(2026, 12, 12, tzinfo=UTC).timestamp()
+        with TemporaryDirectory() as folder:
+            path = Path(folder, "grant.json")
+            scoring = ScoringRun(start, path, model_backend="xai-verified")
+            lease = {"verified_at": datetime.fromtimestamp(start, UTC).isoformat(),
+                     "scoring_grants_confirmed": True, "auto_top_up_off": True, "model_backend": "xai-verified",
+                     "grok_gift_usd": 133, "x_gift_usd": 100, "grok_prepaid_usd": 0, "x_prepaid_usd": 0}
+            for limit in (None, 5, 0):
+                path.write_text(json.dumps({**lease, "grok_postpaid_limit_usd": limit}), encoding="utf-8")
+                expected = None if limit == 0 else "grant_verification_insufficient"
+                self.assertEqual(scoring.grant_hold(self.db, start + 1), expected)
+
     def test_pilot_attempt_cap_and_cutoff(self):
         with patch("live_writer.time.time", return_value=200):
             self.assertTrue(live_writer._reserve(self.db, "first", 8, 3, research_since=150, research_total=1))

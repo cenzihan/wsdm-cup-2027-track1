@@ -82,6 +82,8 @@ class ScoringRun:
                 or not math.isfinite(grok) or not math.isfinite(x) or grok <= _GRANT_RESERVE_USD or x <= 0
                 or grok_prepaid != 0 or x_prepaid != 0):
             return "grant_verification_insufficient"
+        if self.model_backend == "xai-verified" and lease.get("grok_postpaid_limit_usd") != 0:
+            return "grant_verification_insufficient"
         slots = int((grok - _GRANT_RESERVE_USD) / _GROK_RESEARCH_ALLOWANCE_USD)
         attempts = db.execute("SELECT COUNT(*) FROM posts WHERE research_started >= ?", (verified,)).fetchone()[0]
         return "grant_batch_limit" if attempts >= slots else None

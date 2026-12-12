@@ -376,14 +376,18 @@ def run_live(*, size: int, interval: int, research_limit: int, submission_limit:
             # Research may be interrupted before a public submission reservation is made.
             db.execute("""UPDATE posts SET phase='skipped', outcome='interrupted_research'
                           WHERE phase='researching' AND research_started < ?""", (time.time() - 15 * 60,))
+        backend = os.getenv("NOTE_WRITER_BACKEND")
+        if backend == "xai-verified":
+            research_model = draft_model = os.getenv("WSDM_GROK_MODEL", "grok-4.3")
+        else:
+            research_model = os.getenv("CURSOR_AGENT_MODEL", "default[]")
+            draft_model = os.getenv("CURSOR_DRAFT_MODEL")
         _log("started", mode="scoring" if scoring else "production",
              max_submissions=submission_limit, max_research=research_limit,
              rolling_research=rolling, max_submissions_per_day=submissions_per_day,
              research_total=research_total, research_cutoff_epoch=cutoff,
-             interval_seconds=interval, model_backend=os.getenv("NOTE_WRITER_BACKEND"),
-             grok_api_model=os.getenv("WSDM_GROK_MODEL", "grok-4.3") if scoring and scoring.model_backend == "xai-verified" else None,
-             research_model=os.getenv("CURSOR_AGENT_MODEL", "default[]"),
-             draft_model=os.getenv("CURSOR_DRAFT_MODEL"))
+             interval_seconds=interval, model_backend=backend,
+             research_model=research_model, draft_model=draft_model)
         last_sync = float("-inf")
         while True:
             try:
