@@ -141,6 +141,13 @@ def _usage(db: sqlite3.Connection, *, window_start: float | None,
         """, (window_start or 0, research_since or 0)).fetchone()
 
 
+def _daily_publications(db: sqlite3.Connection, now: float) -> int:
+    return db.execute("""
+        SELECT COUNT(*) FROM posts
+        WHERE phase IN ('submitting', 'submitted') AND (submit_started IS NULL OR submit_started >= ?)
+        """, (now - _DAY_SECONDS,)).fetchone()[0]
+
+
 def _reserve(db: sqlite3.Connection, post_id: str, research_limit: int, submission_limit: int | None,
              *, from_initial_feed: bool = False, rolling: bool = False,
              research_since: float | None = None, research_total: int | None = None,
@@ -156,13 +163,8 @@ def _reserve(db: sqlite3.Connection, post_id: str, research_limit: int, submissi
                 or (cutoff is not None and now >= cutoff)
                 or (scoring is not None and scoring.grant_hold(db, now) is not None)):
             return False
-        if submissions_per_day is not None:
-            daily_used = db.execute("""
-                SELECT COUNT(*) FROM posts
-                WHERE phase IN ('submitting', 'submitted') AND (submit_started IS NULL OR submit_started >= ?)
-                """, (now - _DAY_SECONDS,)).fetchone()[0]
-            if daily_used >= submissions_per_day:
-                return False
+        if submissions_per_day is not None and _daily_publications(db, now) >= submissions_per_day:
+            return False
         if from_initial_feed:
             if used:
                 return False
@@ -257,13 +259,16 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
                      weeks=weeks, daily_target=submissions_per_day, hold=hold)
         if hold:
             return
-    _, used, session = _usage(db, window_start=now - _DAY_SECONDS if rolling else None,
-                             research_since=research_since)
-    if ((submission_limit is not None and used >= submission_limit)
+    researched, used, session = _usage(db, window_start=now - _DAY_SECONDS if rolling else None,
+                                      research_since=research_since)
+    if (researched >= research_limit
+            or (submissions_per_day is not None and _daily_publications(db, now) >= submissions_per_day)
+            or (submission_limit is not None and used >= submission_limit)
             or (research_total is not None and session >= research_total)
             or (cutoff is not None and now >= cutoff)):
         if reconcile:
-            _log("ratings_only", publication_slots_used=used, session_research=session if research_total else None)
+            _log("ratings_only", publication_slots_used=used, research_used=researched,
+                 session_research=session if research_total else None)
         return
     posts = get_posts_eligible_for_notes(max_results=size, test_mode=False, pages=2 if scoring else 1)
     growth = _feed_growth(db, posts)

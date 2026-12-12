@@ -58,6 +58,24 @@ class LiveWriterTest(unittest.TestCase):
             self.assertFalse(live_writer._reserve(self.db, "new", 8, 1, submissions_per_day=1))
             self.assertTrue(live_writer._reserve(self.db, "new", 8, 3, submissions_per_day=1))
 
+    def test_poll_skips_feed_until_rolling_capacity_reopens(self):
+        with self.db:
+            self.db.execute("""
+                INSERT INTO posts (post_id, phase, research_started, submit_started)
+                VALUES ('old', 'submitted', 99, 100)
+                """)
+        with (
+            patch("live_writer._sync_status") as sync,
+            patch("live_writer.get_posts_eligible_for_notes", return_value=[]) as feed,
+            patch("live_writer.time.time", side_effect=[200, 201, DAY_SECONDS + 101, DAY_SECONDS + 101]),
+        ):
+            live_writer._poll(self.db, 100, 1, None, rolling=True, submissions_per_day=2)
+            live_writer._poll(self.db, 100, 2, None, rolling=True, submissions_per_day=1)
+            self.assertEqual(sync.call_count, 2)
+            feed.assert_not_called()
+            live_writer._poll(self.db, 100, 1, None, rolling=True, submissions_per_day=1)
+            feed.assert_called_once_with(max_results=100, test_mode=False, pages=1)
+
     def test_reconciliation_releases_only_for_other_posts(self):
         with self.db:
             self.db.execute("INSERT INTO posts (post_id, phase, submit_started) VALUES ('100', 'submitting', 50)")
