@@ -76,6 +76,48 @@ class LiveWriterTest(unittest.TestCase):
             live_writer._poll(self.db, 100, 1, None, rolling=True, submissions_per_day=1)
             feed.assert_called_once_with(max_results=100, test_mode=False, pages=1)
 
+    def test_scoring_does_not_research_without_x_write_quota(self):
+        scoring = ScoringRun(datetime(2026, 12, 12, tzinfo=UTC).timestamp(), Path("unused.json"))
+        with (
+            patch.object(ScoringRun, "grant_hold", return_value=None),
+            patch("live_writer.time.time", return_value=scoring.starts_at + 1),
+            patch("live_writer._sync_status") as sync,
+            patch("live_writer._remaining_write_quota", return_value=0),
+            patch("live_writer.get_posts_eligible_for_notes") as feed,
+        ):
+            live_writer._poll(self.db, 100, 5, None, rolling=True, scoring=scoring)
+        sync.assert_called_once()
+        feed.assert_not_called()
+
+    def test_scoring_counts_an_uncertain_write_against_the_current_x_quota(self):
+        scoring = ScoringRun(datetime(2026, 12, 12, tzinfo=UTC).timestamp(), Path("unused.json"))
+        with self.db:
+            self.db.execute("INSERT INTO run VALUES (1)")
+        with (
+            patch.object(ScoringRun, "grant_hold", return_value=None),
+            patch("live_writer.time.time", return_value=scoring.starts_at + 1),
+            patch("live_writer._remaining_write_quota", return_value=1),
+            patch("live_writer.get_posts_eligible_for_notes", return_value=[candidate("100"), candidate("200")]),
+            patch("live_writer._process", return_value=True) as process,
+        ):
+            live_writer._poll(self.db, 100, 5, None, rolling=True, scoring=scoring, reconcile=False)
+        process.assert_called_once()
+        self.assertTrue(process.call_args.kwargs["evaluate"])
+
+    def test_scoring_records_a_nonpositive_evaluation_without_publishing(self):
+        self.assertTrue(live_writer._reserve(self.db, "100", 8, None))
+        result = NoteResult(note=ProposedMisleadingNote(post_id="100", note_text="Verified draft", misleading_tags=[]))
+        with (
+            patch("live_writer.research_post_and_write_note", return_value=result),
+            patch("live_writer.run_xurl", return_value={"data": {"claim_opinion_score": -0.1}}) as score,
+            patch("live_writer.submit_note") as submit,
+        ):
+            self.assertFalse(live_writer._process(self.db, candidate(), evaluate=True))
+        self.assertEqual(score.call_args.args[0][:4], ["xurl", "-X", "POST", "/2/notes/evaluate"])
+        submit.assert_not_called()
+        self.assertEqual(self.db.execute("SELECT phase, outcome, claim_opinion_score FROM posts").fetchone(),
+                         ("skipped", "claim_opinion_nonpositive", -0.1))
+
     def test_reconciliation_releases_only_for_other_posts(self):
         with self.db:
             self.db.execute("INSERT INTO posts (post_id, phase, submit_started) VALUES ('100', 'submitting', 50)")

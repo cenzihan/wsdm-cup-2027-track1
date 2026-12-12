@@ -228,6 +228,11 @@ default lifetime submission cap is replaced by a daily pacing target. The writer
 notes by week, aims for 35 each week, and adjusts the daily target for a shortfall. The writer stores
 rating status changes in the same local ledger.
 
+During scoring, the writer checks X's remaining publication quota before researching a batch.
+It records X's draft evaluation score and skips drafts with a nonpositive score, following the
+[competition tips](https://noteagents.org/tips.html). When X cannot return a score, the writer
+uses the existing verified-evidence and drafting checks.
+
 Before enabling research, verify new scoring credits in both billing dashboards, no purchased
 credit, and that automatic top-ups are off. The local grant file has `verified_at` (ISO 8601 with
 an offset), `model_backend` (the same value as `NOTE_WRITER_BACKEND`),

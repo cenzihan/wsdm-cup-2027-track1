@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 from cnapi.get_api_eligible_posts import get_posts_eligible_for_notes
 from cnapi.submit_note import submit_note
 from cnapi.xurl_util import run_xurl
-from data_models import PostWithContext
+from data_models import PostWithContext, ProposedMisleadingNote
 from note_writer.write_note import research_post_and_write_note
 from scoring import DAY_SECONDS as _DAY_SECONDS
 from scoring import ScoringRun, note_timestamp
@@ -65,6 +65,30 @@ def _read_written_notes() -> list[dict]:
             raise RuntimeError("X repeated a production notes page.")
         seen_tokens.add(token)
         params["pagination_token"] = token
+
+
+def _remaining_write_quota() -> int:
+    response = run_xurl(["xurl", "/2/notes/quota"])
+    data = response.get("data") or {}
+    can_write = data.get("can_write_notes")
+    remaining = data.get("remaining_quota")
+    if type(can_write) is not bool or type(remaining) is not int or remaining < 0:
+        raise RuntimeError("X did not return the writer's current quota.")
+    return remaining if can_write else 0
+
+
+def _claim_opinion_score(note: ProposedMisleadingNote) -> float | None:
+    payload = json.dumps({"post_id": note.post_id, "note_text": note.note_text})
+    try:
+        response = run_xurl(["xurl", "-X", "POST", "/2/notes/evaluate", "-d", payload])
+    except (subprocess.SubprocessError, OSError, ValueError) as error:
+        _log("claim_opinion_unavailable", post_id=note.post_id, **_submission_problem(error))
+        return None
+    score = (response.get("data") or {}).get("claim_opinion_score")
+    if type(score) not in (int, float) or not math.isfinite(score):
+        _log("claim_opinion_unavailable", post_id=note.post_id)
+        return None
+    return score
 
 
 def _sync_status(db: sqlite3.Connection, *, resume_after_unconfirmed: bool = False) -> None:
@@ -177,7 +201,8 @@ def _reserve(db: sqlite3.Connection, post_id: str, research_limit: int, submissi
 
 
 def _process(db: sqlite3.Connection, item: PostWithContext, *, max_age_seconds: int = _FRESHNESS_SECONDS,
-             cutoff: float | None = None) -> None:
+             cutoff: float | None = None, evaluate: bool = False) -> bool:
+    """Return whether a publication request was attempted, including uncertain writes."""
     post_id = item.post.post_id
     start = time.monotonic()
     result = research_post_and_write_note(item)
@@ -195,14 +220,23 @@ def _process(db: sqlite3.Connection, item: PostWithContext, *, max_age_seconds: 
         record("skipped", reason or "no_note")
         _log("skipped", post_id=post_id, reason=reason, detail=result.refusal,
              research_seconds=elapsed, media_input=result.media_input)
-        return
+        return False
+    if evaluate:
+        score = _claim_opinion_score(result.note)
+        if score is not None:
+            with db:
+                db.execute("UPDATE posts SET claim_opinion_score=? WHERE post_id=?", (score, post_id))
+            _log("claim_opinion", post_id=post_id, score=score)
+            if score <= 0:
+                record("skipped", "claim_opinion_nonpositive")
+                return False
     if not 0 <= _age(item) <= max_age_seconds:
         record("skipped", "aged_out")
         _log("aged_out", post_id=post_id)
-        return
+        return False
     if cutoff is not None and time.time() >= cutoff:
         record("skipped", "submission_window_ended")
-        return
+        return False
 
     with db:
         db.execute("""UPDATE posts SET phase='submitting', submit_started=?, research_seconds=?,
@@ -217,11 +251,12 @@ def _process(db: sqlite3.Connection, item: PostWithContext, *, max_age_seconds: 
         # Keep the reservation for ambiguous writes. Reconcile by post ID on the next read.
         record("submitting", "submission_unconfirmed")
         _log("submission_unconfirmed", post_id=post_id, error_type=type(error).__name__, **_submission_problem(error))
-        return
+        return True
     with db:
         db.execute("UPDATE posts SET phase='submitted', note_id=?, outcome='submitted' WHERE post_id=?", (note_id, post_id))
     _log("submitted", post_id=post_id, note_id=note_id, research_seconds=elapsed,
          evidence_count=result.evidence_count, media_input=result.media_input)
+    return True
 
 
 def _feed_growth(db: sqlite3.Connection, posts: list[PostWithContext]) -> dict[str, float]:
@@ -272,6 +307,11 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
             _log("ratings_only", publication_slots_used=used, research_used=researched,
                  session_research=session if research_total else None)
         return
+    x_slots = _remaining_write_quota() if scoring else None
+    if x_slots == 0:
+        if reconcile:
+            _log("x_quota_hold", remaining_quota=x_slots)
+        return
     posts = get_posts_eligible_for_notes(max_results=size, test_mode=False, pages=2 if scoring else 1)
     growth = _feed_growth(db, posts)
     if not db.execute("SELECT 1 FROM run WHERE initial_snapshot=1").fetchone():
@@ -307,8 +347,12 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
         if _reserve(db, item.post.post_id, research_limit, submission_limit, from_initial_feed=backlog_trial,
                     rolling=rolling, research_since=research_since, research_total=research_total, cutoff=cutoff,
                     submissions_per_day=submissions_per_day, scoring=scoring):
-            _process(db, item, cutoff=cutoff)
+            write_attempted = _process(db, item, cutoff=cutoff, evaluate=scoring is not None)
             attempts += 1
+            if x_slots is not None and write_attempted:
+                x_slots -= 1
+                if x_slots == 0:
+                    break
             if rolling and attempts >= 2:
                 break
 
@@ -341,7 +385,7 @@ def _initialize(db: sqlite3.Connection) -> None:
         columns = {row[1] for row in db.execute("PRAGMA table_info(posts)")}
         for column, data_type in (
             ("submit_started", "REAL"), ("outcome", "TEXT"), ("research_seconds", "REAL"),
-            ("evidence_count", "INTEGER"), ("media_input", "TEXT"),
+            ("evidence_count", "INTEGER"), ("media_input", "TEXT"), ("claim_opinion_score", "REAL"),
         ):
             if column not in columns:
                 db.execute(f"ALTER TABLE posts ADD COLUMN {column} {data_type}")
