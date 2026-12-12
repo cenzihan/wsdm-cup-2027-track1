@@ -164,8 +164,11 @@ if __name__ == "__main__":
     if (args.scoring_start or args.scoring_grants) and not args.continuous:
         parser.error("Scoring mode requires --continuous.")
     if args.continuous:
-        if test_mode or args.dry_run or os.getenv("NOTE_WRITER_BACKEND") != "cursor":
-            parser.error("Continuous production requires TEST_MODE=false and NOTE_WRITER_BACKEND=cursor.")
+        backend = os.getenv("NOTE_WRITER_BACKEND")
+        if test_mode or args.dry_run or backend not in ("cursor", "xai-verified"):
+            parser.error("Continuous production requires TEST_MODE=false and a verified writer backend.")
+        if backend == "xai-verified" and args.scoring_grants is None:
+            parser.error("The direct Grok production backend requires --scoring-grants.")
         if (not 1 <= args.num_posts <= 100 or args.max_live_research < 1
                 or (args.max_live_notes is not None and args.max_live_notes < 1) or args.poll_seconds < 60):
             parser.error("Use 1–100 feed posts, positive limits and at least 60 seconds between polls.")
@@ -178,7 +181,8 @@ if __name__ == "__main__":
                     or args.scoring_grants is None or args.live_pilot_start is not None
                     or args.allow_recent_startup):
                 parser.error("Use a timezone-aware scoring start and a grants file with scoring mode.")
-            scoring = ScoringRun(args.scoring_start.timestamp(), args.scoring_grants, args.live_notes_per_day or 10)
+            scoring = ScoringRun(args.scoring_start.timestamp(), args.scoring_grants, args.live_notes_per_day or 10,
+                                 model_backend=backend)
         if args.live_pilot_start is not None:
             if args.live_pilot_start.tzinfo is None or min(args.live_pilot_hours, args.max_live_pilot_research) < 1:
                 parser.error("Use a timezone-aware pilot start and positive pilot limits.")

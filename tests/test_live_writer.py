@@ -107,11 +107,13 @@ class LiveWriterTest(unittest.TestCase):
             self.assertEqual(scoring.grant_hold(self.db, start - 1), "before_scoring")
             self.assertEqual(scoring.grant_hold(self.db, start), "grant_verification_unavailable")
             lease = {"verified_at": datetime.fromtimestamp(start, UTC).isoformat(),
-                     "scoring_grants_confirmed": True, "auto_top_up_off": True,
+                     "scoring_grants_confirmed": True, "auto_top_up_off": True, "model_backend": "cursor",
                      "grok_gift_usd": 5.75, "x_gift_usd": 100, "grok_prepaid_usd": 1, "x_prepaid_usd": 0}
             path.write_text(json.dumps(lease), encoding="utf-8")
             self.assertEqual(scoring.grant_hold(self.db, start + 1), "grant_verification_insufficient")
             path.write_text(json.dumps({**lease, "grok_prepaid_usd": 0}), encoding="utf-8")
+            self.assertEqual(ScoringRun(start, path, model_backend="xai-verified").grant_hold(self.db, start + 1),
+                             "grant_verification_insufficient")
             with patch("live_writer.time.time", return_value=start + 1):
                 self.assertTrue(live_writer._reserve(self.db, "100", 10, None, scoring=scoring))
                 self.assertFalse(live_writer._reserve(self.db, "101", 10, None, scoring=scoring))

@@ -183,6 +183,8 @@ def _process(db: sqlite3.Connection, item: PostWithContext, *, max_age_seconds: 
     result = research_post_and_write_note(item)
     elapsed = round(time.monotonic() - start, 1)
     reason = result.reason_code or ("research_error" if result.error else None)
+    if result.model_cost_ticks is not None:
+        _log("model_usage", post_id=post_id, cost_in_usd_ticks=result.model_cost_ticks)
 
     def record(phase: str, outcome: str | None) -> None:
         with db:
@@ -378,7 +380,9 @@ def run_live(*, size: int, interval: int, research_limit: int, submission_limit:
              max_submissions=submission_limit, max_research=research_limit,
              rolling_research=rolling, max_submissions_per_day=submissions_per_day,
              research_total=research_total, research_cutoff_epoch=cutoff,
-             interval_seconds=interval, research_model=os.getenv("CURSOR_AGENT_MODEL", "default[]"),
+             interval_seconds=interval, model_backend=os.getenv("NOTE_WRITER_BACKEND"),
+             grok_api_model=os.getenv("WSDM_GROK_MODEL", "grok-4.3") if scoring and scoring.model_backend == "xai-verified" else None,
+             research_model=os.getenv("CURSOR_AGENT_MODEL", "default[]"),
              draft_model=os.getenv("CURSOR_DRAFT_MODEL"))
         last_sync = float("-inf")
         while True:

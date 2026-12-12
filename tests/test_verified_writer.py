@@ -1,0 +1,60 @@
+import json
+import unittest
+from datetime import UTC, datetime
+from unittest.mock import patch
+
+from data_models import Post, PostWithContext
+from note_writer.write_note import research_post_and_write_note
+
+
+class VerifiedGrokWriterTest(unittest.TestCase):
+    def setUp(self):
+        self.post = PostWithContext(post=Post(post_id="100", author_id="1", created_at=datetime.now(UTC),
+                                              text="The registration deadline is June 5.", media=[]))
+        self.url = "https://example.org/register"
+        self.excerpt = "Registration closes on July 5 at 11:59 p.m. local time."
+        self.research = {
+            "decision": "SUPPORTED CORRECTION",
+            "claim": self.post.post.text,
+            "misleading_tag": "factual_error",
+            "sources": [{"url": self.url, "excerpt": self.excerpt, "kind": "primary",
+                         "publisher": "Registrar", "source_date": None, "basis": "Official deadline"}],
+        }
+        self.draft = {"verdict": "MATERIAL CORRECTION", "note_text": "Registration closes on July 5 at 11:59 p.m."}
+
+    def test_verified_direct_backend_searches_then_drafts_without_tools(self):
+        responses = [
+            {"output_text": json.dumps(self.research), "usage": {"cost_in_usd_ticks": 80_000_000}},
+            {"output_text": json.dumps(self.draft), "usage": {"cost_in_usd_ticks": 20_000_000}},
+        ]
+        with (
+            patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified", "WSDM_GROK_MODEL": "grok-4.3"}),
+            patch("note_writer.llm_util._make_request", side_effect=responses) as http,
+            patch("note_writer.verified_writer.verify_quotation", return_value=self.url) as verify,
+            patch("note_writer.verified_writer.returns_http_200", return_value=True),
+        ):
+            result = research_post_and_write_note(self.post)
+        verify.assert_called_once_with(self.url, self.excerpt)
+        self.assertEqual(http.call_count, 2)
+        search, draft = [call.args[0] for call in http.call_args_list]
+        self.assertEqual(search["tools"], [{"type": "web_search"}])
+        self.assertEqual(search["max_turns"], 8)
+        for request in (search, draft):
+            self.assertEqual(request["model"], "grok-4.3")
+            self.assertFalse(request["store"])
+        self.assertNotIn("tools", draft)
+        self.assertEqual(result.note.note_text, f"{self.draft['note_text']}\n{self.url}")
+        self.assertEqual(result.model_cost_ticks, 100_000_000)
+
+    def test_unverified_quotation_skips_drafting_and_records_search_cost(self):
+        with (
+            patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
+            patch("note_writer.verified_writer.get_grok_verified_json",
+                  return_value=(json.dumps(self.research), 80_000_000)) as grok,
+            patch("note_writer.verified_writer.verify_quotation", return_value=None),
+        ):
+            result = research_post_and_write_note(self.post)
+        grok.assert_called_once()
+        self.assertIsNone(result.note)
+        self.assertEqual(result.reason_code, "no_verified_source")
+        self.assertEqual(result.model_cost_ticks, 80_000_000)

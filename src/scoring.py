@@ -28,6 +28,7 @@ class ScoringRun:
     starts_at: float
     grants_file: Path
     publication_cap: int = 10
+    model_backend: str = "cursor"
 
     @property
     def ends_at(self) -> float:
@@ -77,6 +78,7 @@ class ScoringRun:
         if not (self.starts_at - _GRANT_CHECK_SECONDS <= verified <= now < verified + _GRANT_CHECK_SECONDS):
             return "grant_verification_expired"
         if (lease.get("scoring_grants_confirmed") is not True or lease.get("auto_top_up_off") is not True
+                or lease.get("model_backend") != self.model_backend
                 or not math.isfinite(grok) or not math.isfinite(x) or grok <= _GRANT_RESERVE_USD or x <= 0
                 or grok_prepaid != 0 or x_prepaid != 0):
             return "grant_verification_insufficient"

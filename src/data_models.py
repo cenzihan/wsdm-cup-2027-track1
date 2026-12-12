@@ -76,3 +76,4 @@ class NoteResult(BaseModel):
     reason_code: str | None = None
     evidence_count: int = 0
     media_input: str | None = None
+    model_cost_ticks: int | None = None

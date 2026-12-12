@@ -1,12 +1,13 @@
+import base64
 import json
 import os
 
 import requests
 
 
-def _make_request(payload: dict) -> str:
+def _make_request(payload: dict) -> dict:
     """
-    Call the xAI Responses API and return the output text.
+    Call the xAI Responses API and return the response.
     Currently extremely simple and includes no retry logic.
     """
     responses_url = "https://api.x.ai/v1/responses"
@@ -17,7 +18,10 @@ def _make_request(payload: dict) -> str:
     response = requests.post(responses_url, headers=headers, json=payload, timeout=300)
     if response.status_code != 200:
         raise Exception(f"Error making request: {response.status_code} {response.text}")
-    data = response.json()
+    return response.json()
+
+
+def _output_text(data: dict) -> str:
     if data.get("output_text"):
         return data["output_text"]
     return "".join(
@@ -54,4 +58,27 @@ def get_grok_search_json_response(
         },
         "store": False,
     }
-    return json.loads(_make_request(payload))
+    return json.loads(_output_text(_make_request(payload)))
+
+
+def get_grok_verified_json(prompt: str, schema: dict, *, search: bool,
+                           image: tuple[str, bytes] | None = None) -> tuple[str, int | None]:
+    """Run a verified-writer stage directly on the Grok API team's key."""
+    content = [{"type": "input_text", "text": prompt}]
+    if search and image:
+        mime, data = image
+        url = f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+        content.append({"type": "input_image", "image_url": url})
+
+    payload = {
+        "model": os.getenv("WSDM_GROK_MODEL", "grok-4.3"),
+        "input": [{"role": "user", "content": content}],
+        "max_output_tokens": 1800 if search else 450,
+        "text": {"format": {"type": "json_schema", "name": "result", "schema": schema, "strict": True}},
+        "store": False,
+    }
+    if search:
+        payload.update(tools=[{"type": "web_search"}], max_turns=8, parallel_tool_calls=False)
+    response = _make_request(payload)
+    ticks = (response.get("usage") or {}).get("cost_in_usd_ticks")
+    return _output_text(response), ticks if type(ticks) is int and ticks >= 0 else None
