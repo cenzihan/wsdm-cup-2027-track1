@@ -15,7 +15,7 @@ def run_xurl(cmd: List[str], verbose_if_failed: bool = False) -> Dict[str, Any]:
             raise ValueError("WSDM_X_AUTH must be oauth1 or oauth2.")
         cmd = [cmd[0], "--auth", auth, *cmd[1:]]
     try:
-        completed = subprocess.run(cmd, check=True, text=True, capture_output=True, timeout=45)
+        completed = subprocess.run(cmd, check=True, encoding="utf-8", capture_output=True, timeout=45)
     except subprocess.CalledProcessError as exc:
         if verbose_if_failed:
             print(exc.stderr)
