@@ -191,6 +191,29 @@ class LiveWriterTest(unittest.TestCase):
                 expected = None if limit == 0 else "grant_verification_insufficient"
                 self.assertEqual(scoring.grant_hold(self.db, start + 1), expected)
 
+    def test_direct_grants_use_recorded_costs_and_stop_at_confirmed_expiry(self):
+        start = datetime(2026, 12, 12, tzinfo=UTC).timestamp()
+        expiry = start + DAY_SECONDS * 4
+        with TemporaryDirectory() as folder:
+            path = Path(folder, "grant.json")
+            scoring = ScoringRun(start, path, model_backend="xai-verified")
+            lease = {"verified_at": datetime.fromtimestamp(start, UTC).isoformat(),
+                     "grants_expire_at": datetime.fromtimestamp(expiry, UTC).isoformat(),
+                     "scoring_grants_confirmed": True, "auto_top_up_off": True, "model_backend": "xai-verified",
+                     "grok_gift_usd": 6.2, "x_gift_usd": 100, "grok_prepaid_usd": 0, "x_prepaid_usd": 0,
+                     "grok_postpaid_limit_usd": 0}
+            path.write_text(json.dumps(lease), encoding="utf-8")
+            with self.db:
+                self.db.executemany("""
+                    INSERT INTO posts (post_id, phase, research_started, model_cost_ticks)
+                    VALUES (?, 'skipped', ?, ?)
+                    """, [("before", start-1, 90_000_000_000), ("unknown", start+1, None), ("paid", start+2, 1_000_000_000)])
+            self.assertIsNone(scoring.grant_hold(self.db, start + DAY_SECONDS * 2))
+            self.assertEqual(scoring.grant_hold(self.db, expiry), "grant_verification_expired")
+            with self.db:
+                self.db.execute("UPDATE posts SET model_cost_ticks = 1_100_000_000 WHERE post_id='paid'")
+            self.assertEqual(scoring.grant_hold(self.db, start + DAY_SECONDS * 2), "grant_batch_limit")
+
     def test_pilot_attempt_cap_and_cutoff(self):
         with patch("live_writer.time.time", return_value=200):
             self.assertTrue(live_writer._reserve(self.db, "first", 8, 3, research_since=150, research_total=1))

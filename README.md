@@ -239,7 +239,7 @@ an offset), `model_backend` (the same value as `NOTE_WRITER_BACKEND`),
 `scoring_grants_confirmed`, `auto_top_up_off`, `grok_gift_usd`, `x_gift_usd`,
 `grok_prepaid_usd`, and `x_prepaid_usd`. The writer keeps checking ratings before the window or
 while waiting for a valid grant check. Renew the file after verifying current billing. The file
-expires after 24 hours and the writer uses the verified credit to bound each research batch.
+expires after 24 hours by default.
 
 To use a competition credit grant on the Grok API team, set `NOTE_WRITER_BACKEND=xai-verified`
 with an `XAI_API_KEY` from that team. Confirm the team's monthly invoiced billing limit is $0.
@@ -247,6 +247,10 @@ with an `XAI_API_KEY` from that team. Confirm the team's monthly invoiced billin
 `WSDM_GROK_MODEL` defaults to `grok-4.3` and must be permitted by the key. This backend uses
 Grok Web Search, verifies exact quotations locally, and makes a separate tool-free drafting
 request. The writer logs reported costs in USD ticks (10 billion ticks per US dollar).
+For the direct Grok backend, set `grants_expire_at` (ISO 8601 with an offset) to the earliest
+confirmed expiry of the two gift balances if known. The writer stops at that time and uses
+recorded Grok costs to stay within the verified balance. Attempts with no reported cost, including
+work interrupted by a restart, use a $0.55 estimate. The writer holds a $5 reserve.
 
 #### A.3 Do a dry run
 

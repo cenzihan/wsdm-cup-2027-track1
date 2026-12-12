@@ -209,6 +209,8 @@ def _process(db: sqlite3.Connection, item: PostWithContext, *, max_age_seconds: 
     elapsed = round(time.monotonic() - start, 1)
     reason = result.reason_code or ("research_error" if result.error else None)
     if result.model_cost_ticks is not None:
+        with db:
+            db.execute("UPDATE posts SET model_cost_ticks=? WHERE post_id=?", (result.model_cost_ticks, post_id))
         _log("model_usage", post_id=post_id, cost_in_usd_ticks=result.model_cost_ticks)
 
     def record(phase: str, outcome: str | None) -> None:
@@ -386,6 +388,7 @@ def _initialize(db: sqlite3.Connection) -> None:
         for column, data_type in (
             ("submit_started", "REAL"), ("outcome", "TEXT"), ("research_seconds", "REAL"),
             ("evidence_count", "INTEGER"), ("media_input", "TEXT"), ("claim_opinion_score", "REAL"),
+            ("model_cost_ticks", "INTEGER"),
         ):
             if column not in columns:
                 db.execute(f"ALTER TABLE posts ADD COLUMN {column} {data_type}")

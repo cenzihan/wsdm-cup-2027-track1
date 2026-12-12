@@ -13,10 +13,10 @@ _WEEKS = 8
 _WEEKLY_TARGET = 35
 _X_EPOCH_MS = 1288834974657
 _GRANT_CHECK_SECONDS = DAY_SECONDS
-# Reserve room for unreported provider usage. Cursor's exact cost is only available
-# in the billing ledger, so the amount below determines a batch limit.
+# Keep a reserve for delays in provider usage reporting and reserve one more attempt before it starts.
 _GRANT_RESERVE_USD = 5
-_GROK_RESEARCH_ALLOWANCE_USD = 0.55
+_USD_TICKS = 10_000_000_000
+_ESTIMATED_ATTEMPT_TICKS = 5_500_000_000  # $0.55
 
 
 def note_timestamp(note_id: str) -> float:
@@ -73,9 +73,15 @@ class ScoringRun:
             x = float(lease["x_gift_usd"])
             grok_prepaid = float(lease["grok_prepaid_usd"])
             x_prepaid = float(lease["x_prepaid_usd"])
+            valid_until = verified + _GRANT_CHECK_SECONDS
+            if self.model_backend == "xai-verified" and "grants_expire_at" in lease:
+                expiry = datetime.fromisoformat(lease["grants_expire_at"])
+                if expiry.tzinfo is None:
+                    return "grant_verification_unavailable"
+                valid_until = min(expiry.timestamp(), self.ends_at)
         except (OSError, KeyError, TypeError, ValueError, OverflowError):
             return "grant_verification_unavailable"
-        if not (self.starts_at - _GRANT_CHECK_SECONDS <= verified <= now < verified + _GRANT_CHECK_SECONDS):
+        if not (self.starts_at - _GRANT_CHECK_SECONDS <= verified <= now < valid_until):
             return "grant_verification_expired"
         if (lease.get("scoring_grants_confirmed") is not True or lease.get("auto_top_up_off") is not True
                 or lease.get("model_backend") != self.model_backend
@@ -84,6 +90,13 @@ class ScoringRun:
             return "grant_verification_insufficient"
         if self.model_backend == "xai-verified" and lease.get("grok_postpaid_limit_usd") != 0:
             return "grant_verification_insufficient"
-        slots = int((grok - _GRANT_RESERVE_USD) / _GROK_RESEARCH_ALLOWANCE_USD)
-        attempts = db.execute("SELECT COUNT(*) FROM posts WHERE research_started >= ?", (verified,)).fetchone()[0]
-        return "grant_batch_limit" if attempts >= slots else None
+        if self.model_backend == "xai-verified":
+            spent = db.execute("""
+                SELECT COALESCE(SUM(COALESCE(model_cost_ticks, ?)), 0)
+                FROM posts WHERE research_started >= ?
+                """, (_ESTIMATED_ATTEMPT_TICKS, verified)).fetchone()[0]
+        else:
+            attempts = db.execute("SELECT COUNT(*) FROM posts WHERE research_started >= ?", (verified,)).fetchone()[0]
+            spent = attempts * _ESTIMATED_ATTEMPT_TICKS
+        available = round((grok - _GRANT_RESERVE_USD) * _USD_TICKS)
+        return "grant_batch_limit" if available - spent < _ESTIMATED_ATTEMPT_TICKS else None
