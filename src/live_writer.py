@@ -25,7 +25,6 @@ _LATE_RESEARCH_SECONDS = 12 * 60 * 60
 _REQUESTED_RESEARCH_SECONDS = 18 * 60 * 60
 _RECENT_EXPOSURE_SECONDS = 5 * 60
 _LATE_MIN_IMPRESSIONS_PER_MINUTE = 300
-_REQUESTED_MIN_IMPRESSIONS_PER_MINUTE = 3_000
 _STATUS_INTERVAL = 10 * 60
 _UNCONFIRMED_GRACE_SECONDS = 15 * 60
 _LINK_OR_HANDLE = re.compile(r"https?://\S+|(?<!\w)@[\w]+", re.IGNORECASE)
@@ -348,14 +347,12 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
             continue
         age = _age(item)
         age_limit = _FRESHNESS_SECONDS
-        if below_weekly_target and age > _FRESHNESS_SECONDS:
-            speed = growth.get(item.post.post_id, 0)
-            if (age <= _LATE_RESEARCH_SECONDS and speed >= _LATE_MIN_IMPRESSIONS_PER_MINUTE
-                    and (item.suggested_source_links_with_counts or item.post.external_links)):
-                age_limit = _LATE_RESEARCH_SECONDS
-            if (age <= _REQUESTED_RESEARCH_SECONDS and speed >= _REQUESTED_MIN_IMPRESSIONS_PER_MINUTE
-                    and item.note_request_suggestions):
+        if (below_weekly_target and age > _FRESHNESS_SECONDS
+                and growth.get(item.post.post_id, 0) >= _LATE_MIN_IMPRESSIONS_PER_MINUTE):
+            if age <= _REQUESTED_RESEARCH_SECONDS and item.note_request_suggestions:
                 age_limit = _REQUESTED_RESEARCH_SECONDS
+            elif age <= _LATE_RESEARCH_SECONDS and (item.suggested_source_links_with_counts or item.post.external_links):
+                age_limit = _LATE_RESEARCH_SECONDS
         if not 0 <= age <= age_limit:
             filtered["stale"] += 1
             continue
