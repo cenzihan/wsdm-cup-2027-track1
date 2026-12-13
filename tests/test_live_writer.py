@@ -327,6 +327,20 @@ class LiveWriterTest(unittest.TestCase):
         self.assertEqual(parsed.post.text, post["note_tweet"]["text"])
         self.assertEqual(parsed.post.external_links, ["https://example.org/record", "https://example.net/report"])
 
+    def test_incomplete_posts_do_not_discard_other_posts_from_the_same_feed_page(self):
+        complete = {"id": "100", "author_id": "1", "created_at": "2026-12-12T04:00:00Z", "text": "A claim"}
+        incomplete = {"id": "101", "text": "Missing metadata"}
+        incomplete_media = {**complete, "id": "102", "attachments": {"media_keys": ["media-key"]}}
+        quote = {**complete, "id": "103", "referenced_tweets": [{"id": "9", "type": "quoted"}]}
+        valid_reply = {**complete, "id": "104", "referenced_tweets": [{"id": "100", "type": "replied_to"}]}
+        response = {"data": [incomplete, incomplete_media, quote, valid_reply],
+                    "includes": {"media": [{"media_key": "media-key"}], "tweets": [{"id": "9"}, complete]}}
+        with self.assertLogs("cnapi.get_api_eligible_posts", level="WARNING") as log:
+            parsed, = _parse_posts_eligible_response(response)
+        self.assertEqual(parsed.post.post_id, "104")
+        self.assertEqual(parsed.in_reply_to_post.post_id, "100")
+        self.assertEqual(len(log.output), 3)
+
     def test_scoring_feed_pagination_deduplicates_posts(self):
         first = {"id": "100", "author_id": "1", "created_at": "2026-12-12T04:00:00Z", "text": "A fact"}
         pages = [{"data": [first], "meta": {"next_token": "a+b"}},

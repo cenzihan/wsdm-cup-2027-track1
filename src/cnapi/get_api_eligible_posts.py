@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime
 from typing import Dict, List
 from urllib.parse import urlencode, urlsplit
@@ -5,6 +6,8 @@ from urllib.parse import urlencode, urlsplit
 from cnapi.xurl_util import run_xurl
 
 from data_models import Media, Post, PostWithContext
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _fetch_posts_eligible_for_notes(
@@ -93,6 +96,30 @@ def _parse_individual_post(
     )
 
 
+def _parse_post_with_context(item: dict, media_by_key: dict, posts_by_id: dict,
+                             followers_by_id: dict) -> PostWithContext | None:
+    references = item.get("referenced_tweets") or []
+    if any(ref["type"] not in ("quoted", "replied_to") for ref in references):
+        return None
+    post = _parse_individual_post(item, media_by_key, followers_by_id)
+    related = {}
+    for ref in references:
+        reference_type = ref["type"]
+        referenced_item = posts_by_id.get(ref["id"])
+        if referenced_item is None:
+            continue
+        if reference_type in related:
+            raise ValueError("Multiple references of the same type")
+        related[reference_type] = _parse_individual_post(referenced_item, media_by_key, followers_by_id)
+    return PostWithContext(
+        post=post,
+        quoted_post=related.get("quoted"),
+        in_reply_to_post=related.get("replied_to"),
+        note_request_suggestions=item.get("note_request_suggestions") or [],
+        suggested_source_links_with_counts=item.get("suggested_source_links_with_counts") or [],
+    )
+
+
 def _parse_posts_eligible_response(resp: Dict) -> List[PostWithContext]:
     """
     Convert the raw JSON dict returned by `fetch_posts_eligible_for_notes`
@@ -108,54 +135,23 @@ def _parse_posts_eligible_response(resp: Dict) -> List[PostWithContext]:
         raise RuntimeError(str(resp.get("title") or resp["errors"]))
     includes = resp.get("includes") or {}
     media_by_key = {
-        m["media_key"]: {**m, "media_type": m.get("media_type") or m["type"]}
-        for m in includes.get("media", [])
+        m["media_key"]: {**m, "media_type": m.get("media_type") or m.get("type")}
+        for m in includes.get("media") or [] if isinstance(m, dict) and m.get("media_key")
     }
-    includes_posts = includes.get("tweets", [])
-    posts_by_id = {t["id"]: t for t in includes_posts}
+    posts_by_id = {t["id"]: t for t in includes.get("tweets") or [] if isinstance(t, dict) and t.get("id")}
     followers_by_id = {
         u["id"]: (u.get("public_metrics") or {}).get("followers_count") or 0
-        for u in includes.get("users", [])
+        for u in includes.get("users") or [] if isinstance(u, dict) and u.get("id")
     }
     posts: List[PostWithContext] = []
-    for item in resp.get("data", []):
-        if any(ref["type"] not in ("quoted", "replied_to") for ref in item.get("referenced_tweets", [])):
+    for item in resp.get("data") or []:
+        try:
+            parsed = _parse_post_with_context(item, media_by_key, posts_by_id, followers_by_id)
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            _LOGGER.warning("Skipped an incomplete eligible post (%s)", type(error).__name__)
             continue
-        post = _parse_individual_post(item, media_by_key, followers_by_id)
-
-        # Suggestions from people requesting a note are untrusted research leads.
-        note_request_suggestions = item.get("note_request_suggestions", [])  # [{"suggestion_id": str, "suggestion": str}]
-        suggested_source_links_with_counts = item.get("suggested_source_links_with_counts", [])  # [{"url": str, "count": str}]
-
-        # Handle quoted and in-reply-to posts ("referenced_tweets")
-        quoted_post = None
-        in_reply_to_post = None
-        if 'referenced_tweets' in item:
-            for ref in item["referenced_tweets"]:
-                referenced_post_id = ref["id"]
-                if referenced_post_id not in posts_by_id:
-                    print(f"For post {post.post_id}, referenced post {referenced_post_id} not found in posts_by_id; skipping.")
-                    continue
-                referenced_post_item = posts_by_id[referenced_post_id]
-                referenced_post = _parse_individual_post(referenced_post_item, media_by_key, followers_by_id)
-
-                if ref["type"] == "quoted":
-                    assert quoted_post is None, "Multiple quoted posts found in a single post"
-                    quoted_post = referenced_post
-                elif ref["type"] == "replied_to":
-                    assert in_reply_to_post is None, "Multiple in-reply-to posts found in a single post"
-                    in_reply_to_post = referenced_post
-                else:
-                    raise ValueError(f"Unknown referenced tweet type: {ref['type']} (expected 'quoted' or 'replied_to')")
-
-        post_with_context = PostWithContext(
-            post=post,
-            quoted_post=quoted_post,
-            in_reply_to_post=in_reply_to_post,
-            note_request_suggestions=note_request_suggestions,
-            suggested_source_links_with_counts=suggested_source_links_with_counts,
-        )
-        posts.append(post_with_context)
+        if parsed is not None:
+            posts.append(parsed)
 
     return posts
 
