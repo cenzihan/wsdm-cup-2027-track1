@@ -194,6 +194,9 @@ uses the verified excerpt with tools disabled. The writer attaches the verified 
 checks it before handing the note to X. The `TEST_MODE` setting controls test submissions.
 Note-request explanations may suggest search terms. Drafting receives only the original post,
 its visible context and independently verified evidence.
+If the first search anchors a material claim but yields insufficient verified sources, the
+writer runs one more search for the same claim. Drafting still requires a qualifying primary
+source or independent corroboration.
 
 For the Track 1 production feed, set `TEST_MODE=false` after X admits the writer. Start with a
 bounded publication pilot:

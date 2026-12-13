@@ -53,11 +53,35 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         with (
             patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
             patch("note_writer.verified_writer.get_grok_verified_json",
-                  return_value=(json.dumps(self.research), 80_000_000)) as grok,
+                  side_effect=[(json.dumps(self.research), 80_000_000), ('{"sources":[]}', 20_000_000)]) as grok,
             patch("note_writer.verified_writer.verify_quotation", return_value=None),
         ):
             result = research_post_and_write_note(self.post)
-        grok.assert_called_once()
+        self.assertEqual(grok.call_count, 2)
+        self.assertTrue(all(call.kwargs["search"] for call in grok.call_args_list))
         self.assertIsNone(result.note)
         self.assertEqual(result.reason_code, "no_verified_source")
-        self.assertEqual(result.model_cost_ticks, 80_000_000)
+        self.assertEqual(result.model_cost_ticks, 100_000_000)
+
+    def test_second_search_can_corroborate_verified_reporting(self):
+        initial_source = self.research["sources"][0]
+        initial_source.update(kind="independent_reporting", publisher="Campus Chronicle", basis="Original campus reporting")
+        new_source = dict(initial_source, url="https://example.net/news", publisher="Student Gazette",
+                          excerpt="The university confirmed a one-month extension through the first Saturday in July.")
+        responses = [
+            (json.dumps(self.research), 80_000_000),
+            (json.dumps({"sources": [new_source]}), 40_000_000),
+            (json.dumps(self.draft), 20_000_000),
+        ]
+        with (
+            patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
+            patch("note_writer.verified_writer.get_grok_verified_json", side_effect=responses) as grok,
+            patch("note_writer.verified_writer.verify_quotation", side_effect=[self.url, new_source["url"]]) as verify,
+            patch("note_writer.verified_writer.returns_http_200", return_value=True),
+        ):
+            result = research_post_and_write_note(self.post)
+        self.assertEqual(verify.call_count, 2)
+        self.assertEqual([call.kwargs["search"] for call in grok.call_args_list], [True, True, False])
+        self.assertEqual(result.evidence_count, 2)
+        self.assertIn(new_source["url"], result.note.note_text)
+        self.assertEqual(result.model_cost_ticks, 140_000_000)
