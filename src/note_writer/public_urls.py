@@ -35,13 +35,13 @@ class _PageText(HTMLParser):
         if tag in self._hidden:
             self.hidden.append(tag)
         elif not self.hidden and tag in self._blocks:
-            self.parts.append(" ")
+            self.parts.append("\n")
 
     def handle_endtag(self, tag):
         if self.hidden and tag == self.hidden[-1]:
             self.hidden.pop()
         elif not self.hidden and tag in self._blocks:
-            self.parts.append(" ")
+            self.parts.append("\n")
 
     def handle_data(self, data):
         if not self.hidden:
@@ -159,6 +159,26 @@ def verify_quotation(url: str, excerpt: str, *, rejections: dict[str, str] | Non
     if rejections is not None:
         rejections[url] = reason
     return None
+
+
+def citation_passages(url: str, query: str) -> list[str]:
+    """Find a few contiguous passages from a reachable public page for source review."""
+    page = _resolve_page(url, read_text=True)
+    if page is None:
+        return []
+    terms = set(re.findall(r"[^\W_]{3,}", comparable_text(query)))
+    matches = []
+    for block in page[1].splitlines():
+        passage = " ".join(block.split())
+        excerpts = re.split(r"(?<=[.!?])\s+|(?<=[。！？])", passage) if len(passage) > 450 else [passage]
+        for excerpt in excerpts:
+            comparable = comparable_text(excerpt)
+            if 30 <= len(comparable) <= 450:
+                overlap = len(terms.intersection(re.findall(r"[^\W_]{3,}", comparable)))
+                if overlap:
+                    matches.append((overlap, excerpt))
+    matches.sort(key=lambda match: match[0], reverse=True)
+    return list(dict.fromkeys(excerpt for _, excerpt in matches))[:3]
 
 
 def load_post_photo(url: str) -> tuple[str, bytes] | None:

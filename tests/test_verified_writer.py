@@ -90,7 +90,7 @@ class VerifiedGrokWriterTest(unittest.TestCase):
                           excerpt="The university confirmed a one-month extension through the first Saturday in July.")
         responses = [
             (json.dumps(self.research), 80_000_000),
-            (json.dumps({"sources": [new_source]}), 40_000_000),
+            (json.dumps({"sources": [dict(new_source, passage_number=None)]}), 40_000_000),
             (json.dumps(self.draft), 20_000_000),
         ]
         with (
@@ -110,7 +110,7 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         inconclusive = dict(self.research, decision="NOT ENOUGH EVIDENCE", sources=[])
         responses = [
             (json.dumps(inconclusive), 80_000_000),
-            (json.dumps({"sources": self.research["sources"]}), 40_000_000),
+            (json.dumps({"sources": [dict(self.research["sources"][0], passage_number=None)]}), 40_000_000),
             (json.dumps(self.draft), 20_000_000),
         ]
         with (
@@ -140,7 +140,8 @@ class VerifiedGrokWriterTest(unittest.TestCase):
     def test_followup_can_repair_a_quotation_only_by_matching_the_page(self):
         initial = dict(self.research, sources=[dict(self.research["sources"][0],
                                                    excerpt="Registration closes in August at 11:59 p.m. local time.")])
-        responses = [(json.dumps(initial), 10), (json.dumps({"sources": self.research["sources"]}), 20),
+        followup_source = dict(self.research["sources"][0], excerpt="", passage_number=1)
+        responses = [(json.dumps(initial), 10), (json.dumps({"sources": [followup_source]}), 20),
                      (json.dumps(self.draft), 10)]
         with (
             patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
@@ -150,5 +151,6 @@ class VerifiedGrokWriterTest(unittest.TestCase):
             result = research_post_and_write_note(self.post)
         followup = grok.call_args_list[1].args[0]
         self.assertIn(f'"retry_exact_quote_urls": ["{self.url}"]', followup)
+        self.assertIn(f'"page_passages": {{"{self.url}": ["{self.excerpt}"]}}', followup)
         self.assertEqual(result.quote_rejections, {"quote_mismatch": 1})
         self.assertEqual(result.note.note_text, f"{self.draft['note_text']}\n{self.url}")
