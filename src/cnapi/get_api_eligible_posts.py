@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import Dict, List
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from cnapi.xurl_util import run_xurl
 
@@ -23,7 +23,7 @@ def _fetch_posts_eligible_for_notes(
         "/2/notes/search/posts_eligible_for_notes"
         f"?test_mode={'true' if test_mode else 'false'}"
         f"&max_results={max_results}"
-        "&tweet.fields=author_id,created_at,referenced_tweets,media_metadata,note_tweet,note_request_suggestions,suggested_source_links_with_counts,public_metrics,possibly_sensitive"
+        "&tweet.fields=author_id,created_at,referenced_tweets,media_metadata,note_tweet,entities,note_request_suggestions,suggested_source_links_with_counts,public_metrics,possibly_sensitive"
         "&expansions=author_id,attachments.media_keys,referenced_tweets.id,referenced_tweets.id.attachments.media_keys"
         "&user.fields=public_metrics"
         "&media.fields=alt_text,duration_ms,height,media_key,preview_image_url,public_metrics,type,url,width,variants"
@@ -35,6 +35,29 @@ def _fetch_posts_eligible_for_notes(
         path,
     ]
     return run_xurl(cmd)
+
+
+def _external_links(item: dict) -> list[str]:
+    links = []
+    for part in (item, item.get("note_tweet") or {}):
+        for entity in (part.get("entities") or {}).get("urls") or []:
+            url = entity.get("unwound_url") or entity.get("expanded_url")
+            if not isinstance(url, str) or len(url) > 1024 or "\\" in url or any(char.isspace() for char in url):
+                continue
+            try:
+                parsed = urlsplit(url)
+                port = parsed.port
+            except ValueError:
+                continue
+            host = (parsed.hostname or "").rstrip(".")
+            if (parsed.scheme in {"http", "https"} and "." in host and host.rsplit(".", 1)[-1][:1].isalpha()
+                    and parsed.username is None and parsed.password is None
+                    and port in (None, 443 if parsed.scheme == "https" else 80)
+                    and host not in {"t.co", "x.com", "twitter.com"}
+                    and not host.endswith((".x.com", ".twitter.com"))):
+                links.append(parsed._replace(fragment="").geturl())
+    return list(dict.fromkeys(links))[:4]
+
 
 def _parse_individual_post(
     item: Dict, media_by_key: Dict[str, Dict], followers_by_id: Dict[str, int]
@@ -61,6 +84,7 @@ def _parse_individual_post(
         ),
         text=text,
         media=media_objs,
+        external_links=_external_links(item),
         impressions=metrics.get("impression_count") or 0,
         likes=metrics.get("like_count") or 0,
         reposts=metrics.get("repost_count") or 0,

@@ -109,6 +109,9 @@ Post text:
     if source_links:
         description += "Suggested public links are unverified discovery leads. Verify their claims independently.\n"
         description += "\n".join(source_links) + "\n"
+    if post_with_context.post.external_links:
+        description += "The original post links to these public pages. They are unverified leads.\n"
+        description += "\n".join(post_with_context.post.external_links) + "\n"
     return description
 
 

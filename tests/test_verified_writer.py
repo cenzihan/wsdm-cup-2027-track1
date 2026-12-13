@@ -24,6 +24,7 @@ class VerifiedGrokWriterTest(unittest.TestCase):
 
     def test_verified_direct_backend_searches_then_drafts_without_tools(self):
         self.post.note_request_suggestions = [{"suggestion": "Look for the registrar's updated calendar."}]
+        self.post.post.external_links = ["https://example.net/announcement"]
         responses = [
             {"output_text": json.dumps(self.research), "usage": {"cost_in_usd_ticks": 80_000_000}},
             {"output_text": json.dumps(self.draft), "usage": {"cost_in_usd_ticks": 20_000_000}},
@@ -45,7 +46,9 @@ class VerifiedGrokWriterTest(unittest.TestCase):
             self.assertFalse(request["store"])
         self.assertNotIn("tools", draft)
         self.assertIn("registrar's updated calendar", search["input"][0]["content"][0]["text"])
+        self.assertIn("https://example.net/announcement", search["input"][0]["content"][0]["text"])
         self.assertNotIn("registrar's updated calendar", draft["input"][0]["content"][0]["text"])
+        self.assertNotIn("https://example.net/announcement", draft["input"][0]["content"][0]["text"])
         self.assertEqual(result.note.note_text, f"{self.draft['note_text']}\n{self.url}")
         self.assertEqual(result.model_cost_ticks, 100_000_000)
 

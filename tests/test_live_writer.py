@@ -8,7 +8,10 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import live_writer
-from cnapi.get_api_eligible_posts import get_posts_eligible_for_notes
+from cnapi.get_api_eligible_posts import (
+    _parse_posts_eligible_response,
+    get_posts_eligible_for_notes,
+)
 from data_models import NoteResult, Post, PostWithContext, ProposedMisleadingNote
 from scoring import DAY_SECONDS, ScoringRun
 
@@ -287,6 +290,21 @@ class LiveWriterTest(unittest.TestCase):
         with patch("live_writer.run_xurl", side_effect=pages) as requests:
             self.assertEqual([note["id"] for note in live_writer._read_written_notes()], ["5", "4"])
         self.assertIn("pagination_token=a%2Bb", requests.call_args.args[0][-1])
+
+    def test_feed_exposes_expanded_links_without_changing_the_full_post_text(self):
+        post = {"id": "100", "author_id": "1", "created_at": "2026-12-12T04:00:00Z", "text": "See https://t.co/abc",
+                "entities": {"urls": [
+                    {"url": "https://t.co/abc", "expanded_url": "https://short.example.org/abc",
+                     "unwound_url": "https://example.org/record#section"},
+                    {"expanded_url": "https://x.com/i/web/status/100"},
+                    {"expanded_url": "http://127.0.0.1/test"},
+                ]},
+                "note_tweet": {"text": "Full claim https://t.co/abc", "entities": {"urls": [
+                    {"expanded_url": "https://example.org/record"}, {"expanded_url": "https://example.net/report"},
+                ]}}}
+        parsed, = _parse_posts_eligible_response({"data": [post]})
+        self.assertEqual(parsed.post.text, post["note_tweet"]["text"])
+        self.assertEqual(parsed.post.external_links, ["https://example.org/record", "https://example.net/report"])
 
     def test_scoring_feed_pagination_deduplicates_posts(self):
         first = {"id": "100", "author_id": "1", "created_at": "2026-12-12T04:00:00Z", "text": "A fact"}

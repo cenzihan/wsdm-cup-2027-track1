@@ -49,6 +49,7 @@ class Post(BaseModel):
     created_at: datetime
     text: str
     media: List[Media]
+    external_links: list[str] = Field(default_factory=list)
     impressions: int = 0
     likes: int = 0
     reposts: int = 0
