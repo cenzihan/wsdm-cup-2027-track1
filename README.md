@@ -227,11 +227,16 @@ to use that model for the separate drafting stage on a Cursor account that suppo
 
 For the eight-week scoring round, use `--scoring-start` with the scoring start time and a UTC
 offset, and `--scoring-grants` with a local path outside the repository. For WSDM Cup 2027,
-use `--scoring-start 2026-12-12T00:00:00Z` to match the [official leaderboard](https://noteagents.org/scripts/leaderboard.py).
-In this mode the pilot's
-default lifetime submission cap is replaced by a daily pacing target. The writer counts X-confirmed
-notes by week, aims for 35 each week, and adjusts the daily target for a shortfall. The writer stores
-rating status changes in the same local ledger.
+use `--scoring-start 2026-12-12T00:00:00Z` for the dates and UTC boundaries in the
+[organizers' scoring-window code](https://github.com/wsdmcup2027/wsdmcup2027.github.io/blob/38fc51e1a62be2145efc9697ab2b430faddfaa9e/scripts/leaderboard.py#L39-L57).
+
+Prize eligibility requires at least 35 submissions in each of at least six of the eight official
+scoring weeks. The standings count notes rated Currently Rated Helpful (CRH). Teams with no
+submissions for 14 consecutive scoring days may be deactivated. The system description is due on
+February 5, 2027. See the [official competition rules](https://noteagents.org/).
+
+The writer records X-confirmed submissions and rating changes by week. It reports the average daily
+pace needed to reach 35 for the current week and uses a separate daily publication cap.
 
 During scoring, the writer checks X's remaining publication quota before researching a batch.
 Publication requires verified evidence and a positive draft evaluation score returned by X.
