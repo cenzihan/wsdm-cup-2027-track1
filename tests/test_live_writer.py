@@ -132,7 +132,7 @@ class LiveWriterTest(unittest.TestCase):
             item.post.created_at -= timedelta(hours=13 if item is stale else 10)
             if item is not unsourced:
                 item.suggested_source_links_with_counts = [{"url": "https://example.org/record", "count": 1}]
-        growth = {"1": 650, "2": 50, "3": 700, "4": 1500}
+        growth = {"1": 650, "2": 50, "3": 700, "4": 999}
         with self.db:
             self.db.execute("INSERT INTO run VALUES (1)")
         with (
@@ -152,7 +152,7 @@ class LiveWriterTest(unittest.TestCase):
     def test_requested_older_posts_need_recent_growth_and_still_require_evaluation(self):
         scoring = ScoringRun(datetime(2026, 12, 12, tzinfo=UTC).timestamp(), Path("unused.json"))
         requested, slow, unrequested, older, quiet, stale = [candidate(str(post_id)) for post_id in range(6)]
-        for item, age in zip((requested, slow, unrequested, older, quiet, stale), (16, 16, 31, 25, 24, 37), strict=True):
+        for item, age in zip((requested, slow, unrequested, older, quiet, stale), (16, 16, 31, 25, 25, 37), strict=True):
             item.post.created_at -= timedelta(hours=age)
             if item is not unrequested:
                 item.note_request_suggestions = [{"suggestion": "Check the governing record."}]
@@ -173,6 +173,24 @@ class LiveWriterTest(unittest.TestCase):
                 {"max_age_seconds": 18 * 3600, "cutoff": None, "evaluate": True},
                 {"max_age_seconds": 36 * 3600, "cutoff": None, "evaluate": True},
             ])
+
+    def test_active_older_posts_without_explicit_leads_can_be_researched_before_24_hours(self):
+        scoring = ScoringRun(datetime(2026, 12, 12, tzinfo=UTC).timestamp(), Path("unused.json"))
+        active, slow, stale = [candidate(str(post_id)) for post_id in range(3)]
+        for item, age in zip((active, slow, stale), (23, 23, 25), strict=True):
+            item.post.created_at -= timedelta(hours=age)
+        with self.db:
+            self.db.execute("INSERT INTO run VALUES (1)")
+        with (
+            patch.object(ScoringRun, "grant_hold", return_value=None),
+            patch("live_writer.time.time", return_value=scoring.starts_at + DAY_SECONDS),
+            patch("live_writer._remaining_write_quota", return_value=10),
+            patch("live_writer.get_posts_eligible_for_notes", return_value=[active, slow, stale]),
+            patch("live_writer._feed_growth", return_value={"0": 1000, "1": 999, "2": 10000}),
+            patch("live_writer._process", return_value=False) as process,
+        ):
+            live_writer._poll(self.db, 100, 10, None, rolling=True, scoring=scoring, reconcile=False)
+            process.assert_called_once_with(self.db, active, max_age_seconds=24 * 3600, cutoff=None, evaluate=True)
 
     def test_recent_video_evidence_failure_can_retry_once_with_a_preview(self):
         scoring = ScoringRun(datetime(2026, 12, 12, tzinfo=UTC).timestamp(), Path("unused.json"))

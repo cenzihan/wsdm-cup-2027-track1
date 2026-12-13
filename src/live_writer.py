@@ -23,9 +23,11 @@ from scoring import WEEKLY_TARGET, ScoringRun, note_timestamp
 _FRESHNESS_SECONDS = 8 * 60 * 60
 _LATE_RESEARCH_SECONDS = 12 * 60 * 60
 _REQUESTED_RESEARCH_SECONDS = 18 * 60 * 60
+_ACTIVE_RESEARCH_SECONDS = 24 * 60 * 60
 _HIGH_DEMAND_RESEARCH_SECONDS = 36 * 60 * 60
 _RECENT_EXPOSURE_SECONDS = 5 * 60
 _LATE_MIN_IMPRESSIONS_PER_MINUTE = 300
+_ACTIVE_IMPRESSIONS_PER_MINUTE = 1_000
 _HIGH_DEMAND_IMPRESSIONS_PER_MINUTE = 3_000
 _STATUS_INTERVAL = 10 * 60
 _UNCONFIRMED_GRACE_SECONDS = 15 * 60
@@ -372,6 +374,8 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
             elif (age <= _HIGH_DEMAND_RESEARCH_SECONDS and item.note_request_suggestions
                   and impressions_per_minute >= _HIGH_DEMAND_IMPRESSIONS_PER_MINUTE):
                 age_limit = _HIGH_DEMAND_RESEARCH_SECONDS
+            elif age <= _ACTIVE_RESEARCH_SECONDS and impressions_per_minute >= _ACTIVE_IMPRESSIONS_PER_MINUTE:
+                age_limit = _ACTIVE_RESEARCH_SECONDS
         if not 0 <= age <= age_limit:
             filtered["stale"] += 1
             continue
@@ -396,7 +400,7 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
         candidates = [item for item in fresh if item.post.post_id in eligible and any(
             media.media_type in {"video", "animated_gif"} and media.preview_image_url for media in item.post.media
         )]
-    candidates.sort(key=lambda item: (late_age_limits.get(item.post.post_id) != _HIGH_DEMAND_RESEARCH_SECONDS,
+    candidates.sort(key=lambda item: (late_age_limits.get(item.post.post_id, _FRESHNESS_SECONDS) <= _REQUESTED_RESEARCH_SECONDS,
                                       _priority(item, growth.get(item.post.post_id, 0))), reverse=True)
     attempts = 0
     for item in candidates:
@@ -419,7 +423,7 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
     researched, used, session = _usage(db, window_start=now - _DAY_SECONDS if rolling else None,
                                       research_since=research_since)
     _log("poll", candidate_count=len(posts), fresh_candidates=len(new), late_candidates=len(fallback),
-         high_demand_late_candidates=sum(late_age_limits[item.post.post_id] == _HIGH_DEMAND_RESEARCH_SECONDS
+         high_demand_late_candidates=sum(late_age_limits[item.post.post_id] > _REQUESTED_RESEARCH_SECONDS
                                          for item in fallback),
          preview_retry_candidates=len(candidates) if retry_with_preview else 0,
          checked=attempts, filtered=filtered,
