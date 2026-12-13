@@ -11,7 +11,7 @@ from data_models import (
 )
 from note_writer.llm_util import get_grok_search_json_response
 from note_writer.post_video import load_post_video
-from note_writer.public_urls import load_post_photo
+from note_writer.public_urls import load_post_photo, load_post_video_preview
 from note_writer.verified_writer import research_and_write_verified
 
 NO_NOTE_NEEDED = "NO NOTE NEEDED"
@@ -150,11 +150,20 @@ def research_post_and_write_note(
                 elif media.media_type in {"video", "animated_gif"}:
                     image = load_post_video(media)
                     media_input = "video_frames" if image else "video_unavailable"
+                    if image is None and media.preview_image_url:
+                        image = load_post_video_preview(media.preview_image_url)
+                        if image:
+                            media_input = "video_preview"
                 if media_input == "video_frames":
                     post_with_context_description += "The supplied image is a contact sheet of sampled frames, with no audio.\n"
-                if media_input == "video_unavailable" and media.media_type == "video":
-                    search_x = "video"
-                    post_with_context_description += "The original video could not be opened locally.\n"
+                if media_input in {"video_preview", "video_unavailable"}:
+                    if media.media_type == "video":
+                        search_x = "video"
+                    post_with_context_description += "No local playback or audio from the original clip is available.\n"
+                    if media_input == "video_preview":
+                        post_with_context_description += (
+                            "The supplied image is only the X video preview. Use it only to find search terms.\n"
+                        )
             hints = [
                 text.strip()[:240]
                 for request in post_with_context.note_request_suggestions[:6]

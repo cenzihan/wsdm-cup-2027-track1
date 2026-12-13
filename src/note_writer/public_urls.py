@@ -196,9 +196,24 @@ def load_post_photo(url: str) -> tuple[str, bytes] | None:
     parts = urlsplit(url)
     if parts.scheme != "https" or parts.netloc != "pbs.twimg.com" or not re.fullmatch(r"/media/[\w.-]+", parts.path):
         return None
-    photo = f"https://pbs.twimg.com{parts.path}?format=jpg&name=small"
+    return _load_x_image(f"https://pbs.twimg.com{parts.path}?format=jpg&name=small")
+
+
+def load_post_video_preview(url: str) -> tuple[str, bytes] | None:
+    parts = urlsplit(url)
+    if parts.scheme != "https" or parts.netloc != "pbs.twimg.com":
+        return None
+    if not re.fullmatch(r"/(?:media|tweet_video_thumb|(?:amplify_video_thumb|ext_tw_video_thumb)/[0-9]+/img)/[\w.-]+",
+                        parts.path):
+        return None
+    if parts.path.startswith("/media/"):
+        return load_post_photo(url)
+    return _load_x_image(f"https://pbs.twimg.com{parts.path}")
+
+
+def _load_x_image(url: str) -> tuple[str, bytes] | None:
     try:
-        with requests.get(photo, stream=True, allow_redirects=False, timeout=(5, 8)) as response:
+        with requests.get(url, stream=True, allow_redirects=False, timeout=(5, 8)) as response:
             media_type = response.headers.get("Content-Type", "").split(";", 1)[0]
             if response.status_code != 200 or media_type not in {"image/jpeg", "image/png", "image/webp"}:
                 return None

@@ -116,6 +116,25 @@ class VerifiedGrokWriterTest(unittest.TestCase):
             self.assertEqual(http.call_count, 1)
             self.assertIsNone(result.note)
 
+    def test_video_preview_is_sent_to_research_when_local_frames_are_unavailable(self):
+        url = "https://pbs.twimg.com/amplify_video_thumb/123/img/preview.jpg"
+        self.post.post.media = [Media(media_type="video", media_key="video-key", preview_image_url=url)]
+        abstention = {"decision": "NOT ENOUGH EVIDENCE", "claim": "", "misleading_tag": None, "sources": []}
+        with (
+            patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
+            patch("note_writer.write_note.load_post_video", return_value=None),
+            patch("note_writer.public_urls._load_x_image", return_value=("image/jpeg", b"preview")) as load,
+            patch("note_writer.llm_util._make_request", return_value={"output_text": json.dumps(abstention)}) as http,
+        ):
+            result = research_post_and_write_note(self.post)
+        load.assert_called_once_with(url)
+        request = http.call_args.args[0]
+        self.assertEqual(request["tools"], [{"type": "web_search"}, {"type": "x_search", "enable_video_understanding": True}])
+        self.assertIn("only the X video preview", request["input"][0]["content"][0]["text"])
+        self.assertEqual(request["input"][0]["content"][1]["type"], "input_image")
+        self.assertEqual(result.media_input, "video_preview")
+        self.assertIsNone(result.note)
+
     def test_second_search_can_corroborate_verified_reporting(self):
         initial_source = self.research["sources"][0]
         initial_source.update(kind="independent_reporting", publisher="Campus Chronicle", basis="Original campus reporting")
