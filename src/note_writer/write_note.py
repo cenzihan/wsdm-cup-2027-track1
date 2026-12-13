@@ -141,6 +141,7 @@ def research_post_and_write_note(
         if backend in ("cursor", "xai-verified"):
             post = post_with_context.post
             image = None
+            search_x = "links" if source_links else None
             if post.media and not post.possibly_sensitive:
                 media = next((m for m in post.media if m.media_type == "photo" and m.url), post.media[0])
                 if media.media_type == "photo" and media.url:
@@ -151,6 +152,9 @@ def research_post_and_write_note(
                     media_input = "video_frames" if image else "video_unavailable"
                 if media_input == "video_frames":
                     post_with_context_description += "The supplied image is a contact sheet of sampled frames, with no audio.\n"
+                if media_input == "video_unavailable" and media.media_type == "video":
+                    search_x = "video"
+                    post_with_context_description += "The original video could not be opened locally.\n"
             hints = [
                 text.strip()[:240]
                 for request in post_with_context.note_request_suggestions[:6]
@@ -166,7 +170,7 @@ def research_post_and_write_note(
             response = research_and_write_verified(
                 post.text, post_with_context_description, backend=backend, image=image,
                 visible_context={name: item.text for name, item in related.items() if item is not None},
-                search_suggested_x_links=bool(source_links),
+                search_x=search_x,
             )
         else:
             note_prompt = _get_prompt_for_note_writing(post_with_context_description)

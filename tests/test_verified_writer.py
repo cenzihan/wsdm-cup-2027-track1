@@ -3,7 +3,7 @@ import unittest
 from datetime import UTC, datetime
 from unittest.mock import patch
 
-from data_models import Post, PostWithContext
+from data_models import Media, Post, PostWithContext
 from note_writer.write_note import research_post_and_write_note
 
 
@@ -85,6 +85,24 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         self.assertEqual(followup["tools"], [{"type": "web_search"}])
         self.assertIsNone(result.note)
         self.assertEqual(result.reason_code, "no_verified_source")
+
+    def test_x_video_search_is_used_only_when_the_local_attachment_cannot_be_read(self):
+        self.post.post.media = [Media(media_type="video", media_key="video-key")]
+        abstention = {"decision": "NOT ENOUGH EVIDENCE", "claim": "", "misleading_tag": None, "sources": []}
+        for image in (None, ("image/jpeg", b"contact-sheet")):
+            with (
+                self.subTest(image=image),
+                patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
+                patch("note_writer.write_note.load_post_video", return_value=image),
+                patch("note_writer.llm_util._make_request", return_value={"output_text": json.dumps(abstention)}) as http,
+            ):
+                result = research_post_and_write_note(self.post)
+            tools = [{"type": "web_search"}]
+            if image is None:
+                tools.append({"type": "x_search", "enable_video_understanding": True})
+            self.assertEqual(http.call_args.args[0]["tools"], tools)
+            self.assertEqual(http.call_count, 1)
+            self.assertIsNone(result.note)
 
     def test_second_search_can_corroborate_verified_reporting(self):
         initial_source = self.research["sources"][0]

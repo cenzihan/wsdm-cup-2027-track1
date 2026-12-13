@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+from typing import Literal
 
 import requests
 
@@ -61,7 +62,7 @@ def get_grok_search_json_response(
     return json.loads(_output_text(_make_request(payload)))
 
 
-def get_grok_verified_json(prompt: str, schema: dict, *, search: bool, search_x: bool = False,
+def get_grok_verified_json(prompt: str, schema: dict, *, search: bool, search_x: Literal["links", "video"] | None = None,
                            image: tuple[str, bytes] | None = None) -> tuple[str, int | None]:
     """Run a verified-writer stage directly on the Grok API team's key."""
     content = [{"type": "input_text", "text": prompt}]
@@ -80,7 +81,10 @@ def get_grok_verified_json(prompt: str, schema: dict, *, search: bool, search_x:
     if search:
         tools = [{"type": "web_search"}]
         if search_x:
-            tools.append({"type": "x_search"})
+            x_tool = {"type": "x_search"}
+            if search_x == "video":
+                x_tool["enable_video_understanding"] = True
+            tools.append(x_tool)
         payload.update(tools=tools, max_turns=8, parallel_tool_calls=False)
     response = _make_request(payload)
     ticks = (response.get("usage") or {}).get("cost_in_usd_ticks")
