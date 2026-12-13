@@ -89,6 +89,24 @@ class LiveWriterTest(unittest.TestCase):
         sync.assert_called_once()
         feed.assert_not_called()
 
+    def test_weekly_pace_does_not_cap_an_active_day(self):
+        scoring = ScoringRun(datetime(2026, 12, 12, tzinfo=UTC).timestamp(), Path("unused.json"))
+        now = scoring.starts_at + DAY_SECONDS
+        with self.db:
+            self.db.execute("INSERT INTO run VALUES (1)")
+            self.db.executemany("INSERT INTO posts (post_id, phase, submit_started) VALUES (?, 'submitted', ?)",
+                                [(str(index), now - 60) for index in range(6)])
+        item = candidate()
+        with (
+            patch.object(ScoringRun, "grant_hold", return_value=None),
+            patch("live_writer.time.time", return_value=now),
+            patch("live_writer._remaining_write_quota", return_value=4),
+            patch("live_writer.get_posts_eligible_for_notes", return_value=[item]),
+            patch("live_writer._process", return_value=True) as process,
+        ):
+            live_writer._poll(self.db, 100, 5, None, rolling=True, scoring=scoring, reconcile=False)
+            process.assert_called_once_with(self.db, item, max_age_seconds=8 * 3600, cutoff=None, evaluate=True)
+
     def test_scoring_counts_an_uncertain_write_against_the_current_x_quota(self):
         scoring = ScoringRun(datetime(2026, 12, 12, tzinfo=UTC).timestamp(), Path("unused.json"))
         with self.db:
@@ -199,7 +217,7 @@ class LiveWriterTest(unittest.TestCase):
             self.assertEqual(scoring.grant_hold(self.db, start + DAY_SECONDS), "grant_verification_expired")
             self.assertEqual(scoring.grant_hold(self.db, scoring.ends_at), "scoring_ended")
 
-    def test_scoring_counts_notes_by_confirmed_creation_time_and_paces_a_shortfall(self):
+    def test_scoring_counts_notes_by_confirmed_creation_time_and_reports_a_shortfall(self):
         start = datetime(2026, 12, 12, tzinfo=UTC).timestamp()
         scoring = ScoringRun(start, Path("unused.json"))
         notes = [(start - 1, "currently_rated_helpful"), (start, "currently_rated_helpful"),
@@ -211,9 +229,11 @@ class LiveWriterTest(unittest.TestCase):
         weeks = scoring.totals(self.db)
         self.assertEqual(weeks[0], {"submitted": 2, "crh": 1, "crnh": 1, "pending": 0})
         self.assertEqual(weeks[1], {"submitted": 1, "crh": 0, "crnh": 0, "pending": 1})
-        self.assertEqual(scoring.daily_target(0, 0, start), 5)
-        self.assertEqual(scoring.daily_target(0, 18, start + 5 * DAY_SECONDS), 9)
-        self.assertEqual(scoring.daily_target(0, 18, start + 6 * DAY_SECONDS), 10)
+        self.assertEqual(scoring.needed_per_day(0, 0, start), 5)
+        self.assertEqual(scoring.needed_per_day(0, 0, start + 1.7 * DAY_SECONDS), 7)
+        self.assertEqual(scoring.needed_per_day(0, 18, start + 5 * DAY_SECONDS), 9)
+        self.assertEqual(scoring.needed_per_day(0, 18, start + 6 * DAY_SECONDS), 17)
+        self.assertEqual(scoring.needed_per_day(0, 35, start + 6 * DAY_SECONDS), 0)
 
     def test_direct_grok_scoring_requires_zero_postpaid_limit(self):
         start = datetime(2026, 12, 12, tzinfo=UTC).timestamp()

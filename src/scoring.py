@@ -55,10 +55,9 @@ class ScoringRun:
             week[bucket] += 1
         return weeks
 
-    def daily_target(self, index: int, week_count: int, now: float) -> int:
-        remaining_days = max(1, math.ceil((self.starts_at + (index + 1) * _WEEK_SECONDS - now) / DAY_SECONDS))
-        needed = math.ceil(max(0, WEEKLY_TARGET - week_count) / remaining_days)
-        return min(self.publication_cap, max(5, needed))
+    def needed_per_day(self, index: int, week_count: int, now: float) -> int:
+        remaining_days = max(1, (self.starts_at + (index + 1) * _WEEK_SECONDS - now) / DAY_SECONDS)
+        return math.ceil(max(0, WEEKLY_TARGET - week_count) / remaining_days)
 
     def grant_hold(self, db: sqlite3.Connection, now: float) -> str | None:
         if self.week_index(now) is None:

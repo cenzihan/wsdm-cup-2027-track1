@@ -294,16 +294,18 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
     if scoring is not None:
         week = scoring.week_index(now)
         hold = scoring.grant_hold(db, now)
+        submissions_per_day = scoring.publication_cap
         if week is not None or reconcile:
             weeks = scoring.totals(db)
             if week is not None:
                 week_count = weeks[week]["submitted"]
                 below_weekly_target = week_count < WEEKLY_TARGET
-                submissions_per_day = scoring.daily_target(week, week_count, now)
             if reconcile:
                 _log("scoring_progress", week=week + 1 if week is not None else None,
                      weekly_target=WEEKLY_TARGET, weeks_at_target=sum(w["submitted"] >= WEEKLY_TARGET for w in weeks),
-                     weeks=weeks, daily_target=submissions_per_day, hold=hold)
+                     weeks=weeks, publication_cap=submissions_per_day,
+                     needed_per_day=scoring.needed_per_day(week, week_count, now) if week is not None else None,
+                     hold=hold)
         if hold:
             return
     researched, used, session = _usage(db, window_start=now - _DAY_SECONDS if rolling else None,
