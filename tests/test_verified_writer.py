@@ -175,3 +175,20 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         self.assertIn(f'"page_passages": {{"{self.url}": ["{self.excerpt}"]}}', followup)
         self.assertEqual(result.quote_rejections, {"quote_mismatch": 1})
         self.assertEqual(result.note.note_text, f"{self.draft['note_text']}\n{self.url}")
+
+    def test_new_source_from_followup_can_be_verified_from_its_exact_passage(self):
+        initial = dict(self.research, decision="NOT ENOUGH EVIDENCE", sources=[])
+        followup_source = dict(self.research["sources"][0], passage_number=None,
+                               excerpt="Registration closes in August at 11:59 p.m. local time.")
+        review = {"choices": [{"url": self.url, "passage_number": 1}]}
+        responses = [(json.dumps(initial), 10), (json.dumps({"sources": [followup_source]}), 20),
+                     (json.dumps(review), 10), (json.dumps(self.draft), 10)]
+        with (
+            patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
+            patch("note_writer.verified_writer.get_grok_verified_json", side_effect=responses) as grok,
+            patch("note_writer.public_urls._resolve_page", return_value=(self.url, self.excerpt)),
+        ):
+            result = research_post_and_write_note(self.post)
+        self.assertEqual([call.kwargs["search"] for call in grok.call_args_list], [True, True, False, False])
+        self.assertIn(self.excerpt, grok.call_args_list[2].args[0])
+        self.assertEqual(result.note.note_text, f"{self.draft['note_text']}\n{self.url}")
