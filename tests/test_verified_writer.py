@@ -85,3 +85,34 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         self.assertEqual(result.evidence_count, 2)
         self.assertIn(new_source["url"], result.note.note_text)
         self.assertEqual(result.model_cost_ticks, 140_000_000)
+
+    def test_inconclusive_anchored_claim_gets_one_focused_search(self):
+        inconclusive = dict(self.research, decision="NOT ENOUGH EVIDENCE", sources=[])
+        responses = [
+            (json.dumps(inconclusive), 80_000_000),
+            (json.dumps({"sources": self.research["sources"]}), 40_000_000),
+            (json.dumps(self.draft), 20_000_000),
+        ]
+        with (
+            patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
+            patch("note_writer.verified_writer.get_grok_verified_json", side_effect=responses) as grok,
+            patch("note_writer.verified_writer.verify_quotation", return_value=self.url) as verify,
+            patch("note_writer.verified_writer.returns_http_200", return_value=True),
+        ):
+            result = research_post_and_write_note(self.post)
+        verify.assert_called_once_with(self.url, self.excerpt)
+        self.assertEqual([call.kwargs["search"] for call in grok.call_args_list], [True, True, False])
+        self.assertIn(self.post.post.text, grok.call_args_list[1].args[0])
+        self.assertEqual(result.note.note_text, f"{self.draft['note_text']}\n{self.url}")
+        self.assertEqual(result.model_cost_ticks, 140_000_000)
+
+    def test_unanchored_abstention_does_not_search_again(self):
+        inconclusive = dict(self.research, decision="NOT ENOUGH EVIDENCE", claim="An unrelated claim.", sources=[])
+        with (
+            patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
+            patch("note_writer.verified_writer.get_grok_verified_json", return_value=(json.dumps(inconclusive), 80_000_000)) as grok,
+        ):
+            result = research_post_and_write_note(self.post)
+        self.assertEqual(grok.call_count, 1)
+        self.assertIsNone(result.note)
+        self.assertEqual(result.reason_code, "research_inconclusive")

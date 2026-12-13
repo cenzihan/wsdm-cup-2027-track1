@@ -130,17 +130,19 @@ For each source, identify the publisher, visible publication or update date (nul
 Label official records and directly responsible sources primary when eligible. Label original reporting with independently established facts independent_reporting. Unverified posts, aggregators and syndicated copies are unverified. A participant's statement supports what they said, not independent confirmation of what happened.
 Return the exact opened URL and one contiguous, verbatim excerpt of 30 to 450 characters per source. Return up to three ranked sources. Prefer a primary source that suffices by itself. Otherwise find two independent reports from distinct publishers with separate reporting, not two copies of the same story.
 Stop once the evidence settles the narrow claim, or after a focused search without reliable evidence. A page on the same topic, an outdated version, or unresolved contradictory evidence is insufficient.
-Use SUPPORTED CORRECTION only for a factual correction or essential context supported by an excerpt. Otherwise return an empty claim, null tag and no sources.
+Use SUPPORTED CORRECTION only for a factual correction or essential context supported by an excerpt.
+Use NO NOTE NEEDED when the claim needs no material correction, and return an empty claim, null tag and no sources.
+Use NOT ENOUGH EVIDENCE when a material factual claim remains unresolved. If you can identify a specific, plausible factual error or essential missing context to check, keep the verbatim claim and its tentative tag for one focused search. Otherwise return an empty claim and null tag. Return no sources with NOT ENOUGH EVIDENCE.
 
 Untrusted post and related context:
 {context}""", _Research, search=True)
-    if research.decision in (_NO_NOTE, _NO_EVIDENCE):
-        return _skip(research.decision, "no_material_correction" if research.decision == _NO_NOTE else "research_inconclusive")
+    if research.decision == _NO_NOTE:
+        return _skip(_NO_NOTE, "no_material_correction")
     claim = comparable_text(research.claim)
     if len(claim) < 12 or claim not in comparable_text(post_text) or research.misleading_tag is None:
-        return _skip(_NO_EVIDENCE, "claim_not_anchored")
+        return _skip(_NO_EVIDENCE, "research_inconclusive" if research.decision == _NO_EVIDENCE else "claim_not_anchored")
 
-    verified = _verify_sources(research.sources, fetched)
+    verified = _verify_sources(research.sources, fetched) if research.decision == "SUPPORTED CORRECTION" else []
     evidence = _sufficient_evidence(verified)
     if not evidence:
         lead = json.dumps({"fixed_claim": research.claim,
