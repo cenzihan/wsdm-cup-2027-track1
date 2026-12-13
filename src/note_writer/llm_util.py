@@ -61,7 +61,7 @@ def get_grok_search_json_response(
     return json.loads(_output_text(_make_request(payload)))
 
 
-def get_grok_verified_json(prompt: str, schema: dict, *, search: bool,
+def get_grok_verified_json(prompt: str, schema: dict, *, search: bool, search_x: bool = False,
                            image: tuple[str, bytes] | None = None) -> tuple[str, int | None]:
     """Run a verified-writer stage directly on the Grok API team's key."""
     content = [{"type": "input_text", "text": prompt}]
@@ -78,7 +78,10 @@ def get_grok_verified_json(prompt: str, schema: dict, *, search: bool,
         "store": False,
     }
     if search:
-        payload.update(tools=[{"type": "web_search"}], max_turns=8, parallel_tool_calls=False)
+        tools = [{"type": "web_search"}]
+        if search_x:
+            tools.append({"type": "x_search"})
+        payload.update(tools=tools, max_turns=8, parallel_tool_calls=False)
     response = _make_request(payload)
     ticks = (response.get("usage") or {}).get("cost_in_usd_ticks")
     return _output_text(response), ticks if type(ticks) is int and ticks >= 0 else None

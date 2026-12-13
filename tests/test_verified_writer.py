@@ -63,6 +63,24 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         self.assertEqual(result.reason_code, "no_verified_source")
         self.assertEqual(result.model_cost_ticks, 100_000_000)
 
+    def test_suggested_x_post_enables_one_discovery_stage_without_becoming_evidence(self):
+        x_post = "https://x.com/i/web/status/1234567890123456789"
+        self.post.suggested_source_links_with_counts = [{"url": x_post, "count": 1}]
+        self.research["sources"][0]["url"] = x_post
+        responses = [{"output_text": json.dumps(self.research)}, {"output_text": '{"sources":[]}'}]
+        with (
+            patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
+            patch("note_writer.llm_util._make_request", side_effect=responses) as http,
+            patch("note_writer.verified_writer.verify_quotation", return_value=x_post),
+        ):
+            result = research_post_and_write_note(self.post)
+        initial, followup = [call.args[0] for call in http.call_args_list]
+        self.assertEqual(initial["tools"], [{"type": "web_search"}, {"type": "x_search"}])
+        self.assertIn(x_post, initial["input"][0]["content"][0]["text"])
+        self.assertEqual(followup["tools"], [{"type": "web_search"}])
+        self.assertIsNone(result.note)
+        self.assertEqual(result.reason_code, "no_verified_source")
+
     def test_second_search_can_corroborate_verified_reporting(self):
         initial_source = self.research["sources"][0]
         initial_source.update(kind="independent_reporting", publisher="Campus Chronicle", basis="Original campus reporting")

@@ -83,7 +83,7 @@ Post:
     """
 
 
-def _get_post_with_context_description_for_prompt(post_with_context: PostWithContext) -> str:
+def _get_post_with_context_description_for_prompt(post_with_context: PostWithContext, source_links: list[str]) -> str:
     description = f"""Post ID: {post_with_context.post.post_id}
 Post text:
 ```
@@ -106,6 +106,13 @@ Post text:
 
     if post_with_context.post.media:
         description += "The original post has attached media. Rely only on attachments actually provided.\n"
+    if source_links:
+        description += "Suggested public links are unverified discovery leads. Verify their claims independently.\n"
+        description += "\n".join(source_links) + "\n"
+    return description
+
+
+def _suggested_x_source_links(post_with_context: PostWithContext) -> list[str]:
     source_links = []
     for suggestion in post_with_context.suggested_source_links_with_counts[:5]:
         url = str(suggestion.get("url", ""))
@@ -116,17 +123,14 @@ Post text:
         match = re.fullmatch(r"/(?:[A-Za-z0-9_]+/status|i/web/status)/(\d+)/?", parts.path)
         if parts.scheme == "https" and parts.hostname in {"x.com", "twitter.com", "www.x.com", "www.twitter.com"} and match:
             source_links.append(f"https://x.com/i/web/status/{match[1]}")
-    if source_links:
-        description += "Suggested public links are unverified discovery leads. Verify their claims independently.\n"
-        description += "\n".join(dict.fromkeys(source_links)) + "\n"
-
-    return description
+    return list(dict.fromkeys(source_links))
 
 
 def research_post_and_write_note(
     post_with_context: PostWithContext,
 ) -> NoteResult:
-    post_with_context_description = _get_post_with_context_description_for_prompt(post_with_context)
+    source_links = _suggested_x_source_links(post_with_context)
+    post_with_context_description = _get_post_with_context_description_for_prompt(post_with_context, source_links)
     media_input = None
     backend = os.getenv("NOTE_WRITER_BACKEND", "xai")
 
@@ -159,6 +163,7 @@ def research_post_and_write_note(
             response = research_and_write_verified(
                 post.text, post_with_context_description, backend=backend, image=image,
                 visible_context={name: item.text for name, item in related.items() if item is not None},
+                search_suggested_x_links=bool(source_links),
             )
         else:
             note_prompt = _get_prompt_for_note_writing(post_with_context_description)
