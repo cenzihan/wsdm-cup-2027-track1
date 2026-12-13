@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from unittest.mock import patch
 
 from data_models import Media, Post, PostWithContext
+from note_writer.public_urls import _PageText, citation_passages, verify_quotation
 from note_writer.write_note import research_post_and_write_note
 
 
@@ -51,6 +52,17 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         self.assertNotIn("https://example.net/announcement", draft["input"][0]["content"][0]["text"])
         self.assertEqual(result.note.note_text, f"{self.draft['note_text']}\n{self.url}")
         self.assertEqual(result.model_cost_ticks, 100_000_000)
+
+    def test_japanese_passage_can_be_found_without_matching_the_whole_sentence(self):
+        first = "市の広報によると、市立図書館は移転先で"
+        second = "来月の火曜日から通常どおり開館する予定です。"
+        expected = f"{first} {second}"
+        parser = _PageText()
+        parser.feed(f"<p>{first}\n  {second}</p>")
+        with patch("note_writer.public_urls._resolve_page", return_value=(self.url, "".join(parser.parts))):
+            passages = citation_passages(self.url, "市立図書館は水曜日に開館すると発表された。")
+            self.assertEqual(passages, [expected])
+            self.assertEqual(verify_quotation(self.url, expected), self.url)
 
     def test_unverified_quotation_skips_drafting_and_records_search_cost(self):
         with (

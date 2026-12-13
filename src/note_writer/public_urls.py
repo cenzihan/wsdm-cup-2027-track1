@@ -7,6 +7,7 @@ import socket
 import ssl
 from functools import lru_cache
 from html.parser import HTMLParser
+from itertools import pairwise
 from unicodedata import normalize
 from urllib.parse import urljoin, urlsplit
 
@@ -16,10 +17,19 @@ _TLS = ssl.create_default_context()
 _REDIRECTS = {301, 302, 303, 307, 308}
 _MAX_PAGE_BYTES = 1_500_000
 _DNS_RESOLVERS = ("https://1.1.1.1/dns-query", "https://dns.google/resolve")
+_CJK_SPAN = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]+")
 
 
 def comparable_text(text: str) -> str:
     return " ".join(normalize("NFKC", text).casefold().split())
+
+
+def _passage_terms(text: str) -> set[str]:
+    terms = set(re.findall(r"[^\W_]{3,}", text))
+    # Japanese and Chinese words often have no whitespace between them.
+    for span in _CJK_SPAN.findall(text):
+        terms.update(first + second for first, second in pairwise(span))
+    return terms
 
 
 class _PageText(HTMLParser):
@@ -45,7 +55,7 @@ class _PageText(HTMLParser):
 
     def handle_data(self, data):
         if not self.hidden:
-            self.parts.append(data)
+            self.parts.append(re.sub(r"\s+", " ", data))
 
 
 @lru_cache(maxsize=256)
@@ -166,7 +176,7 @@ def citation_passages(url: str, query: str) -> list[str]:
     page = _resolve_page(url, read_text=True)
     if page is None:
         return []
-    terms = set(re.findall(r"[^\W_]{3,}", comparable_text(query)))
+    terms = _passage_terms(comparable_text(query))
     matches = []
     for block in page[1].splitlines():
         passage = " ".join(block.split())
@@ -174,7 +184,7 @@ def citation_passages(url: str, query: str) -> list[str]:
         for excerpt in excerpts:
             comparable = comparable_text(excerpt)
             if 30 <= len(comparable) <= 450:
-                overlap = len(terms.intersection(re.findall(r"[^\W_]{3,}", comparable)))
+                overlap = len(terms.intersection(_passage_terms(comparable)))
                 if overlap:
                     matches.append((overlap, excerpt))
     matches.sort(key=lambda match: match[0], reverse=True)
