@@ -192,3 +192,24 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         self.assertEqual([call.kwargs["search"] for call in grok.call_args_list], [True, True, False, False])
         self.assertIn(self.excerpt, grok.call_args_list[2].args[0])
         self.assertEqual(result.note.note_text, f"{self.draft['note_text']}\n{self.url}")
+
+    def test_multiple_inaccessible_pages_trigger_one_search_for_a_readable_record(self):
+        primary = self.research["sources"][0]
+        first_url = "https://example.com/unavailable"
+        second_url = "https://example.net/unavailable"
+        initial = dict(self.research, sources=[dict(primary, url=first_url)])
+        followup = {"sources": [dict(primary, url=second_url, passage_number=None)]}
+        alternative = {"sources": [dict(primary, passage_number=None)]}
+        responses = [(json.dumps(initial), 10), (json.dumps(followup), 20),
+                     (json.dumps(alternative), 20), (json.dumps(self.draft), 10)]
+        with (
+            patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
+            patch("note_writer.verified_writer.get_grok_verified_json", side_effect=responses) as grok,
+            patch("note_writer.public_urls._resolve_page", side_effect=[None, None, (self.url, self.excerpt),
+                                                                       (self.url, "")]),
+        ):
+            result = research_post_and_write_note(self.post)
+        self.assertEqual([call.kwargs["search"] for call in grok.call_args_list], [True, True, True, False])
+        self.assertIn(f'"inaccessible_urls": ["{first_url}", "{second_url}"]', grok.call_args_list[2].args[0])
+        self.assertEqual(result.quote_rejections, {"page_unreachable": 2})
+        self.assertEqual(result.note.note_text, f"{self.draft['note_text']}\n{self.url}")
