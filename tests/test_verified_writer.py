@@ -35,7 +35,7 @@ class VerifiedGrokWriterTest(unittest.TestCase):
             patch("note_writer.verified_writer.returns_http_200", return_value=True),
         ):
             result = research_post_and_write_note(self.post)
-        verify.assert_called_once_with(self.url, self.excerpt)
+        verify.assert_called_once_with(self.url, self.excerpt, rejections={})
         self.assertEqual(http.call_count, 2)
         search, draft = [call.args[0] for call in http.call_args_list]
         self.assertEqual(search["tools"], [{"type": "web_search"}])
@@ -54,13 +54,15 @@ class VerifiedGrokWriterTest(unittest.TestCase):
             patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
             patch("note_writer.verified_writer.get_grok_verified_json",
                   side_effect=[(json.dumps(self.research), 80_000_000), ('{"sources":[]}', 20_000_000)]) as grok,
-            patch("note_writer.verified_writer.verify_quotation", return_value=None),
+            patch("note_writer.public_urls._resolve_page", return_value=None),
         ):
             result = research_post_and_write_note(self.post)
         self.assertEqual(grok.call_count, 2)
         self.assertTrue(all(call.kwargs["search"] for call in grok.call_args_list))
         self.assertIsNone(result.note)
         self.assertEqual(result.reason_code, "no_verified_source")
+        self.assertEqual(result.quote_rejections, {"page_unreachable": 1})
+        self.assertIn(f'"already_checked_urls": ["{self.url}"]', grok.call_args_list[1].args[0])
         self.assertEqual(result.model_cost_ticks, 100_000_000)
 
     def test_suggested_x_post_enables_one_discovery_stage_without_becoming_evidence(self):
@@ -118,7 +120,7 @@ class VerifiedGrokWriterTest(unittest.TestCase):
             patch("note_writer.verified_writer.returns_http_200", return_value=True),
         ):
             result = research_post_and_write_note(self.post)
-        verify.assert_called_once_with(self.url, self.excerpt)
+        verify.assert_called_once_with(self.url, self.excerpt, rejections={})
         self.assertEqual([call.kwargs["search"] for call in grok.call_args_list], [True, True, False])
         self.assertIn(self.post.post.text, grok.call_args_list[1].args[0])
         self.assertEqual(result.note.note_text, f"{self.draft['note_text']}\n{self.url}")
@@ -134,3 +136,19 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         self.assertEqual(grok.call_count, 1)
         self.assertIsNone(result.note)
         self.assertEqual(result.reason_code, "research_inconclusive")
+
+    def test_followup_can_repair_a_quotation_only_by_matching_the_page(self):
+        initial = dict(self.research, sources=[dict(self.research["sources"][0],
+                                                   excerpt="Registration closes in August at 11:59 p.m. local time.")])
+        responses = [(json.dumps(initial), 10), (json.dumps({"sources": self.research["sources"]}), 20),
+                     (json.dumps(self.draft), 10)]
+        with (
+            patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
+            patch("note_writer.verified_writer.get_grok_verified_json", side_effect=responses) as grok,
+            patch("note_writer.public_urls._resolve_page", return_value=(self.url, self.excerpt)),
+        ):
+            result = research_post_and_write_note(self.post)
+        followup = grok.call_args_list[1].args[0]
+        self.assertIn(f'"retry_exact_quote_urls": ["{self.url}"]', followup)
+        self.assertEqual(result.quote_rejections, {"quote_mismatch": 1})
+        self.assertEqual(result.note.note_text, f"{self.draft['note_text']}\n{self.url}")

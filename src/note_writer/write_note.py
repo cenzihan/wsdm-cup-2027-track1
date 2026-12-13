@@ -177,7 +177,8 @@ def research_post_and_write_note(
         return NoteResult(post=post_with_context, refusal=response["decision"],
                           context_description=post_with_context_description,
                           reason_code=response.get("reason"), media_input=media_input,
-                          model_cost_ticks=response.get("model_cost_ticks"))
+                          model_cost_ticks=response.get("model_cost_ticks"),
+                          quote_rejections=response.get("quote_rejections", {}))
 
     if not response["misleading_tags"]:
         return NoteResult(post=post_with_context, error="Model wrote a note but chose no misleading tags.", context_description=post_with_context_description)
@@ -193,4 +194,5 @@ def research_post_and_write_note(
         evidence_count=response.get("evidence_count", 0),
         media_input=media_input,
         model_cost_ticks=response.get("model_cost_ticks"),
+        quote_rejections=response.get("quote_rejections", {}),
     )

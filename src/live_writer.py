@@ -215,6 +215,8 @@ def _process(db: sqlite3.Connection, item: PostWithContext, *, max_age_seconds: 
         with db:
             db.execute("UPDATE posts SET model_cost_ticks=? WHERE post_id=?", (result.model_cost_ticks, post_id))
         _log("model_usage", post_id=post_id, cost_in_usd_ticks=result.model_cost_ticks)
+    if result.quote_rejections:
+        _log("quote_rejections", post_id=post_id, counts=result.quote_rejections)
 
     def record(phase: str, outcome: str | None) -> None:
         with db:

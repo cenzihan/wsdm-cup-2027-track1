@@ -141,16 +141,24 @@ def returns_http_200(url: str) -> bool:
     return _resolve_page(url, read_text=False) is not None
 
 
-def verify_quotation(url: str, excerpt: str) -> str | None:
+def verify_quotation(url: str, excerpt: str, *, rejections: dict[str, str] | None = None) -> str | None:
     """Return the final citation URL when the fetched page contains the quote."""
     quote = comparable_text(excerpt)
     if not 30 <= len(quote) <= 450:
-        return None
-    page = _resolve_page(url, read_text=True)
-    if page is None:
-        return None
-    final_url, content = page
-    return final_url if quote in comparable_text(content) else None
+        reason = "invalid_quote_length"
+    else:
+        page = _resolve_page(url, read_text=True)
+        if page is None:
+            reason = "page_unreachable"
+        else:
+            final_url, content = page
+            readable = comparable_text(content)
+            if quote in readable:
+                return final_url
+            reason = "quote_mismatch" if readable else "page_has_no_readable_text"
+    if rejections is not None:
+        rejections[url] = reason
+    return None
 
 
 def load_post_photo(url: str) -> tuple[str, bytes] | None:
