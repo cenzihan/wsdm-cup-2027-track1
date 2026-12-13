@@ -8,9 +8,9 @@ from datetime import datetime
 from pathlib import Path
 
 DAY_SECONDS = 86_400
+WEEKLY_TARGET = 35
 _WEEK_SECONDS = 7 * DAY_SECONDS
 _WEEKS = 8
-_WEEKLY_TARGET = 35
 _X_EPOCH_MS = 1288834974657
 _GRANT_CHECK_SECONDS = DAY_SECONDS
 # Keep a reserve for delays in provider usage reporting and reserve one more attempt before it starts.
@@ -57,7 +57,7 @@ class ScoringRun:
 
     def daily_target(self, index: int, week_count: int, now: float) -> int:
         remaining_days = max(1, math.ceil((self.starts_at + (index + 1) * _WEEK_SECONDS - now) / DAY_SECONDS))
-        needed = math.ceil(max(0, _WEEKLY_TARGET - week_count) / remaining_days)
+        needed = math.ceil(max(0, WEEKLY_TARGET - week_count) / remaining_days)
         return min(self.publication_cap, max(5, needed))
 
     def grant_hold(self, db: sqlite3.Connection, now: float) -> str | None:

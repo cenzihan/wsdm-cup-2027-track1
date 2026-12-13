@@ -2,7 +2,7 @@ import json
 import sqlite3
 import subprocess
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -103,6 +103,30 @@ class LiveWriterTest(unittest.TestCase):
             live_writer._poll(self.db, 100, 5, None, rolling=True, scoring=scoring, reconcile=False)
         process.assert_called_once()
         self.assertTrue(process.call_args.kwargs["evaluate"])
+
+    def test_scoring_checks_active_older_posts_with_source_leads_only_after_new_posts(self):
+        scoring = ScoringRun(datetime(2026, 12, 12, tzinfo=UTC).timestamp(), Path("unused.json"))
+        fresh, active, slow, unsourced, stale = [candidate(str(post_id)) for post_id in range(5)]
+        for item in (active, slow, unsourced, stale):
+            item.post.created_at -= timedelta(hours=13 if item is stale else 10)
+            if item is not unsourced:
+                item.suggested_source_links_with_counts = [{"url": "https://example.org/record", "count": 1}]
+        growth = {"1": 650, "2": 50, "3": 700, "4": 1500}
+        with self.db:
+            self.db.execute("INSERT INTO run VALUES (1)")
+        with (
+            patch.object(ScoringRun, "grant_hold", return_value=None),
+            patch("live_writer.time.time", return_value=scoring.starts_at + DAY_SECONDS),
+            patch("live_writer._remaining_write_quota", return_value=10),
+            patch("live_writer.get_posts_eligible_for_notes", return_value=[fresh, active, slow, unsourced, stale]),
+            patch("live_writer._feed_growth", return_value=growth),
+            patch("live_writer._process", return_value=False) as process,
+        ):
+            live_writer._poll(self.db, 100, 10, None, rolling=True, scoring=scoring, reconcile=False)
+            process.assert_called_once_with(self.db, fresh, max_age_seconds=8 * 3600, cutoff=None, evaluate=True)
+            process.reset_mock()
+            live_writer._poll(self.db, 100, 10, None, rolling=True, scoring=scoring, reconcile=False)
+            process.assert_called_once_with(self.db, active, max_age_seconds=12 * 3600, cutoff=None, evaluate=True)
 
     def test_scoring_records_a_nonpositive_evaluation_without_publishing(self):
         self.assertTrue(live_writer._reserve(self.db, "100", 8, None))

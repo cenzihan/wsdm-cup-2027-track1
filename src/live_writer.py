@@ -18,9 +18,12 @@ from cnapi.xurl_util import run_xurl
 from data_models import PostWithContext, ProposedMisleadingNote
 from note_writer.write_note import research_post_and_write_note
 from scoring import DAY_SECONDS as _DAY_SECONDS
-from scoring import ScoringRun, note_timestamp
+from scoring import WEEKLY_TARGET, ScoringRun, note_timestamp
 
 _FRESHNESS_SECONDS = 8 * 60 * 60
+_LATE_RESEARCH_SECONDS = 12 * 60 * 60
+_RECENT_EXPOSURE_SECONDS = 5 * 60
+_LATE_MIN_IMPRESSIONS_PER_MINUTE = 300
 _STATUS_INTERVAL = 10 * 60
 _UNCONFIRMED_GRACE_SECONDS = 15 * 60
 _LINK_OR_HANDLE = re.compile(r"https?://\S+|(?<!\w)@[\w]+", re.IGNORECASE)
@@ -276,7 +279,7 @@ def _feed_growth(db: sqlite3.Connection, posts: list[PostWithContext]) -> dict[s
             """, current)
     return {post_id: max(0, impressions - previous[post_id][0]) * 60 / (now - previous[post_id][1])
             for post_id, impressions, _ in current
-            if post_id in previous and 60 <= now - previous[post_id][1] <= _FRESHNESS_SECONDS}
+            if post_id in previous and 60 <= now - previous[post_id][1] <= _RECENT_EXPOSURE_SECONDS}
 
 
 def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_limit: int | None,
@@ -287,16 +290,19 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
     if reconcile:
         _sync_status(db, resume_after_unconfirmed=resume_after_unconfirmed)
     now = time.time()
+    below_weekly_target = False
     if scoring is not None:
         week = scoring.week_index(now)
         hold = scoring.grant_hold(db, now)
         if week is not None or reconcile:
             weeks = scoring.totals(db)
             if week is not None:
-                submissions_per_day = scoring.daily_target(week, weeks[week]["submitted"], now)
+                week_count = weeks[week]["submitted"]
+                below_weekly_target = week_count < WEEKLY_TARGET
+                submissions_per_day = scoring.daily_target(week, week_count, now)
             if reconcile:
                 _log("scoring_progress", week=week + 1 if week is not None else None,
-                     weekly_target=35, weeks_at_target=sum(w["submitted"] >= 35 for w in weeks),
+                     weekly_target=WEEKLY_TARGET, weeks_at_target=sum(w["submitted"] >= WEEKLY_TARGET for w in weeks),
                      weeks=weeks, daily_target=submissions_per_day, hold=hold)
         if hold:
             return
@@ -326,32 +332,39 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
         _log("initial_feed", candidate_count=len(posts))
         return
 
-    fresh = []
+    fresh, late = [], []
     filtered = {"sensitive": 0, "stale": 0, "no_claim_material": 0}
     for item in posts:
         related = (item.post, item.quoted_post, item.in_reply_to_post)
         if any(post and post.possibly_sensitive for post in related):
             filtered["sensitive"] += 1
             continue
-        if not 0 <= _age(item) <= _FRESHNESS_SECONDS:
+        age = _age(item)
+        allow_late = (below_weekly_target and _FRESHNESS_SECONDS < age <= _LATE_RESEARCH_SECONDS
+                      and bool(item.suggested_source_links_with_counts)
+                      and growth.get(item.post.post_id, 0) >= _LATE_MIN_IMPRESSIONS_PER_MINUTE)
+        if not 0 <= age <= _FRESHNESS_SECONDS and not allow_late:
             filtered["stale"] += 1
             continue
         if not item.post.media and not any(c.isalnum() for c in _LINK_OR_HANDLE.sub("", item.post.text)):
             filtered["no_claim_material"] += 1
             continue
-        fresh.append(item)
-    fresh.sort(key=lambda item: _priority(item, growth.get(item.post.post_id, 0)), reverse=True)
+        (late if allow_late else fresh).append(item)
     phases = dict(db.execute("SELECT post_id, phase FROM posts"))
     new = [item for item in fresh if item.post.post_id not in phases]
     backlog_trial = allow_recent_startup and not new and not any(
         phase in {"submitted", "submitting", "researching"} for phase in phases.values()
     )
+    fallback = [item for item in late if item.post.post_id not in phases] if not new and not backlog_trial else []
+    candidates = fresh if backlog_trial else new or fallback
+    candidates.sort(key=lambda item: _priority(item, growth.get(item.post.post_id, 0)), reverse=True)
+    max_age = _LATE_RESEARCH_SECONDS if fallback else _FRESHNESS_SECONDS
     attempts = 0
-    for item in fresh if backlog_trial else new:
+    for item in candidates:
         if _reserve(db, item.post.post_id, research_limit, submission_limit, from_initial_feed=backlog_trial,
                     rolling=rolling, research_since=research_since, research_total=research_total, cutoff=cutoff,
                     submissions_per_day=submissions_per_day, scoring=scoring):
-            write_attempted = _process(db, item, cutoff=cutoff, evaluate=scoring is not None)
+            write_attempted = _process(db, item, max_age_seconds=max_age, cutoff=cutoff, evaluate=scoring is not None)
             attempts += 1
             if x_slots is not None and write_attempted:
                 x_slots -= 1
@@ -364,7 +377,8 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
     now = time.time()
     researched, used, session = _usage(db, window_start=now - _DAY_SECONDS if rolling else None,
                                       research_since=research_since)
-    _log("poll", candidate_count=len(posts), fresh_candidates=len(new), checked=attempts, filtered=filtered,
+    _log("poll", candidate_count=len(posts), fresh_candidates=len(new), late_candidates=len(fallback),
+         checked=attempts, filtered=filtered,
          counts=counts, research_used=researched, research_limit=research_limit, publication_slots_used=used,
          session_research=session if research_total else None,
          research_window_closed=cutoff is not None and now >= cutoff)
