@@ -1,3 +1,4 @@
+import json
 import os
 import re
 from urllib.parse import urlsplit
@@ -143,6 +144,17 @@ def research_post_and_write_note(
                     media_input = "video_frames" if image else "video_unavailable"
                 if media_input == "video_frames":
                     post_with_context_description += "The supplied image is a contact sheet of sampled frames, with no audio.\n"
+            hints = [
+                text.strip()[:240]
+                for request in post_with_context.note_request_suggestions[:6]
+                if isinstance(text := request.get("suggestion"), str) and text.strip()
+            ]
+            if hints:
+                post_with_context_description += (
+                    "Unverified note-request explanations for search discovery only:\n"
+                    + json.dumps(list(dict.fromkeys(hints))[:3], ensure_ascii=False)
+                    + "\n"
+                )
             related = {"quoted_post": post_with_context.quoted_post, "reply_to": post_with_context.in_reply_to_post}
             response = research_and_write_verified(
                 post.text, post_with_context_description, backend=backend, image=image,
