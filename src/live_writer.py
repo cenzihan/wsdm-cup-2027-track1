@@ -23,8 +23,10 @@ from scoring import WEEKLY_TARGET, ScoringRun, note_timestamp
 _FRESHNESS_SECONDS = 8 * 60 * 60
 _LATE_RESEARCH_SECONDS = 12 * 60 * 60
 _REQUESTED_RESEARCH_SECONDS = 18 * 60 * 60
+_HIGH_DEMAND_RESEARCH_SECONDS = 36 * 60 * 60
 _RECENT_EXPOSURE_SECONDS = 5 * 60
 _LATE_MIN_IMPRESSIONS_PER_MINUTE = 300
+_HIGH_DEMAND_IMPRESSIONS_PER_MINUTE = 3_000
 _STATUS_INTERVAL = 10 * 60
 _UNCONFIRMED_GRACE_SECONDS = 15 * 60
 _LINK_OR_HANDLE = re.compile(r"https?://\S+|(?<!\w)@[\w]+", re.IGNORECASE)
@@ -361,12 +363,15 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
             continue
         age = _age(item)
         age_limit = _FRESHNESS_SECONDS
-        if (below_weekly_target and age > _FRESHNESS_SECONDS
-                and growth.get(item.post.post_id, 0) >= _LATE_MIN_IMPRESSIONS_PER_MINUTE):
+        impressions_per_minute = growth.get(item.post.post_id, 0)
+        if below_weekly_target and age > _FRESHNESS_SECONDS and impressions_per_minute >= _LATE_MIN_IMPRESSIONS_PER_MINUTE:
             if age <= _REQUESTED_RESEARCH_SECONDS and item.note_request_suggestions:
                 age_limit = _REQUESTED_RESEARCH_SECONDS
             elif age <= _LATE_RESEARCH_SECONDS and (item.suggested_source_links_with_counts or item.post.external_links):
                 age_limit = _LATE_RESEARCH_SECONDS
+            elif (age <= _HIGH_DEMAND_RESEARCH_SECONDS and item.note_request_suggestions
+                  and impressions_per_minute >= _HIGH_DEMAND_IMPRESSIONS_PER_MINUTE):
+                age_limit = _HIGH_DEMAND_RESEARCH_SECONDS
         if not 0 <= age <= age_limit:
             filtered["stale"] += 1
             continue
@@ -391,7 +396,8 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
         candidates = [item for item in fresh if item.post.post_id in eligible and any(
             media.media_type in {"video", "animated_gif"} and media.preview_image_url for media in item.post.media
         )]
-    candidates.sort(key=lambda item: _priority(item, growth.get(item.post.post_id, 0)), reverse=True)
+    candidates.sort(key=lambda item: (late_age_limits.get(item.post.post_id) != _HIGH_DEMAND_RESEARCH_SECONDS,
+                                      _priority(item, growth.get(item.post.post_id, 0))), reverse=True)
     attempts = 0
     for item in candidates:
         if _reserve(db, item.post.post_id, research_limit, submission_limit, from_initial_feed=backlog_trial,
@@ -413,6 +419,8 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
     researched, used, session = _usage(db, window_start=now - _DAY_SECONDS if rolling else None,
                                       research_since=research_since)
     _log("poll", candidate_count=len(posts), fresh_candidates=len(new), late_candidates=len(fallback),
+         high_demand_late_candidates=sum(late_age_limits[item.post.post_id] == _HIGH_DEMAND_RESEARCH_SECONDS
+                                         for item in fallback),
          preview_retry_candidates=len(candidates) if retry_with_preview else 0,
          checked=attempts, filtered=filtered,
          counts=counts, research_used=researched, research_limit=research_limit, publication_slots_used=used,
