@@ -191,22 +191,25 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         self.assertEqual(result.reason_code, "research_inconclusive")
 
     def test_followup_can_repair_a_quotation_only_by_matching_the_page(self):
-        initial = dict(self.research, sources=[dict(self.research["sources"][0],
-                                                   excerpt="Registration closes in August at 11:59 p.m. local time.")])
-        followup_source = dict(self.research["sources"][0], excerpt="", passage_number=1)
-        responses = [(json.dumps(initial), 10, True), (json.dumps({"sources": [followup_source]}), 20, True),
-                     (json.dumps(self.draft), 10, False)]
-        with (
-            patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
-            patch("note_writer.verified_writer.get_grok_verified_json", side_effect=responses) as grok,
-            patch("note_writer.public_urls._resolve_page", return_value=(self.url, self.excerpt)),
-        ):
-            result = research_post_and_write_note(self.post)
-        followup = grok.call_args_list[1].args[0]
-        self.assertIn(f'"retry_exact_quote_urls": ["{self.url}"]', followup)
-        self.assertIn(f'"page_passages": {{"{self.url}": ["{self.excerpt}"]}}', followup)
-        self.assertEqual(result.quote_rejections, {"quote_mismatch": 1})
-        self.assertEqual(result.note.note_text, f"{self.draft['note_text']}\n{self.url}")
+        for excerpt, reason in (("Registration closes in August at 11:59 p.m. local time.", "quote_mismatch"),
+                                ("closes on July 5", "invalid_quote_length")):
+            initial_source = dict(self.research["sources"][0], excerpt=excerpt)
+            initial = dict(self.research, sources=[initial_source])
+            followup = {"sources": [dict(initial_source, excerpt="", passage_number=1)]}
+            responses = [(json.dumps(initial), 10, True), (json.dumps(followup), 20, True),
+                         (json.dumps(self.draft), 10, False)]
+            with (
+                self.subTest(reason=reason),
+                patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
+                patch("note_writer.verified_writer.get_grok_verified_json", side_effect=responses) as grok,
+                patch("note_writer.public_urls._resolve_page", return_value=(self.url, self.excerpt)),
+            ):
+                result = research_post_and_write_note(self.post)
+            followup_prompt = grok.call_args_list[1].args[0]
+            self.assertIn(f'"retry_exact_quote_urls": ["{self.url}"]', followup_prompt)
+            self.assertIn(f'"page_passages": {{"{self.url}": ["{self.excerpt}"]}}', followup_prompt)
+            self.assertEqual(result.quote_rejections, {reason: 1})
+            self.assertEqual(result.note.note_text, f"{self.draft['note_text']}\n{self.url}")
 
     def test_new_source_from_followup_can_be_verified_from_its_exact_passage(self):
         initial = dict(self.research, decision="NOT ENOUGH EVIDENCE", sources=[])

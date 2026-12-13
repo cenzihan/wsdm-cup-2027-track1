@@ -22,6 +22,7 @@ from note_writer.public_urls import (
 
 _NO_NOTE = "NO NOTE NEEDED"
 _NO_EVIDENCE = "NOT ENOUGH EVIDENCE"
+_REPAIRABLE_QUOTE_REJECTIONS = {"quote_mismatch", "invalid_quote_length"}
 
 
 class _Source(BaseModel):
@@ -129,7 +130,8 @@ def _review_followup_passages(sources: list[_Source], verified: list[tuple[_Sour
                               fetched: set[str] | None, rejections: dict[str, str], run) -> list[tuple[_Source, str]]:
     verified_urls = {source.url for source, _ in verified}
     by_url = {source.url: source for source in sources if source.url not in verified_urls
-              and rejections.get(source.url) == "quote_mismatch" and (fetched is None or source.url in fetched)}
+              and rejections.get(source.url) in _REPAIRABLE_QUOTE_REJECTIONS
+              and (fetched is None or source.url in fetched)}
     passages = {url: citation_passages(url, f"{claim} {source.excerpt}") for url, source in by_url.items()}
     if not any(passages.values()):
         return []
@@ -213,9 +215,9 @@ Untrusted post and related context:
     verified = _verify_sources(research.sources, fetched, quote_rejections) if research.decision == "SUPPORTED CORRECTION" else []
     evidence = _sufficient_evidence(verified)
     if not evidence:
-        retry_urls = [url for url, reason in quote_rejections.items() if reason in {"quote_mismatch", "invalid_quote_length"}]
+        retry_urls = [url for url, reason in quote_rejections.items() if reason in _REPAIRABLE_QUOTE_REJECTIONS]
         passages = {source.url: citation_passages(source.url, f"{research.claim} {source.excerpt}")
-                    for source in research.sources[:3] if quote_rejections.get(source.url) == "quote_mismatch"}
+                    for source in research.sources[:3] if quote_rejections.get(source.url) in _REPAIRABLE_QUOTE_REJECTIONS}
         lead = json.dumps({"fixed_claim": research.claim,
                            "already_checked_urls": [source.url for source in research.sources[:3] if source.url not in retry_urls],
                            "retry_exact_quote_urls": retry_urls,
