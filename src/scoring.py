@@ -89,13 +89,15 @@ class ScoringRun:
             return "grant_verification_insufficient"
         if self.model_backend == "xai-verified" and lease.get("grok_postpaid_limit_usd") != 0:
             return "grant_verification_insufficient"
-        if self.model_backend == "xai-verified":
-            spent = db.execute("""
-                SELECT COALESCE(SUM(COALESCE(model_cost_ticks, ?)), 0)
-                FROM posts WHERE research_started >= ?
-                """, (_ESTIMATED_ATTEMPT_TICKS, verified)).fetchone()[0]
-        else:
-            attempts = db.execute("SELECT COUNT(*) FROM posts WHERE research_started >= ?", (verified,)).fetchone()[0]
-            spent = attempts * _ESTIMATED_ATTEMPT_TICKS
+        spent = db.execute("""
+            SELECT COALESCE(SUM(COALESCE(model_cost_ticks, :estimate)), 0) FROM (
+                SELECT CASE WHEN :metered THEN model_cost_ticks END AS model_cost_ticks
+                    FROM posts WHERE research_started >= :verified
+                UNION ALL
+                SELECT CASE WHEN :metered THEN previous_model_cost_ticks END
+                    FROM posts WHERE previous_research_started >= :verified
+            )
+            """, {"metered": self.model_backend == "xai-verified", "estimate": _ESTIMATED_ATTEMPT_TICKS,
+                  "verified": verified}).fetchone()[0]
         available = round((grok - _GRANT_RESERVE_USD) * _USD_TICKS)
         return "grant_batch_limit" if available - spent < _ESTIMATED_ATTEMPT_TICKS else None

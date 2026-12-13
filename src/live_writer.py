@@ -28,6 +28,11 @@ _LATE_MIN_IMPRESSIONS_PER_MINUTE = 300
 _STATUS_INTERVAL = 10 * 60
 _UNCONFIRMED_GRACE_SECONDS = 15 * 60
 _LINK_OR_HANDLE = re.compile(r"https?://\S+|(?<!\w)@[\w]+", re.IGNORECASE)
+_VIDEO_RETRY_ELIGIBILITY = """
+    phase='skipped' AND note_id IS NULL AND media_input='video_unavailable'
+    AND outcome IN ('research_inconclusive', 'no_verified_source', 'no_independent_corroboration')
+    AND research_started IS NOT NULL AND previous_research_started IS NULL
+"""
 
 
 def _log(event: str, **fields) -> None:
@@ -162,11 +167,13 @@ def _submission_problem(error: Exception) -> dict:
 def _usage(db: sqlite3.Connection, *, window_start: float | None,
            research_since: float | None) -> tuple[int, int, int]:
     return db.execute("""
-        SELECT COUNT(CASE WHEN research_started >= ? THEN 1 END),
+        SELECT COUNT(CASE WHEN research_started >= :window THEN 1 END)
+            + COUNT(CASE WHEN previous_research_started >= :window THEN 1 END),
             COUNT(CASE WHEN phase IN ('submitted', 'submitting', 'researching') THEN 1 END),
-            COUNT(CASE WHEN research_started >= ? THEN 1 END)
+            COUNT(CASE WHEN research_started >= :since THEN 1 END)
+            + COUNT(CASE WHEN previous_research_started >= :since THEN 1 END)
         FROM posts
-        """, (window_start or 0, research_since or 0)).fetchone()
+        """, {"window": window_start or 0, "since": research_since or 0}).fetchone()
 
 
 def _daily_publications(db: sqlite3.Connection, now: float) -> int:
@@ -180,7 +187,7 @@ def _reserve(db: sqlite3.Connection, post_id: str, research_limit: int, submissi
              *, from_initial_feed: bool = False, rolling: bool = False,
              research_since: float | None = None, research_total: int | None = None,
              cutoff: float | None = None, submissions_per_day: int | None = None,
-             scoring: ScoringRun | None = None) -> bool:
+             scoring: ScoringRun | None = None, retry_with_preview: bool = False) -> bool:
     with db:
         db.execute("BEGIN IMMEDIATE")
         now = time.time()
@@ -193,6 +200,13 @@ def _reserve(db: sqlite3.Connection, post_id: str, research_limit: int, submissi
             return False
         if submissions_per_day is not None and _daily_publications(db, now) >= submissions_per_day:
             return False
+        if retry_with_preview:
+            result = db.execute(f"""
+                UPDATE posts SET phase='researching', previous_research_started=research_started,
+                    previous_model_cost_ticks=model_cost_ticks, research_started=?, model_cost_ticks=NULL
+                WHERE post_id=? AND {_VIDEO_RETRY_ELIGIBILITY}
+                """, (now, post_id))
+            return result.rowcount == 1
         if from_initial_feed:
             if used:
                 return False
@@ -371,12 +385,19 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
     )
     fallback = [item for item in late if item.post.post_id not in phases] if not new and not backlog_trial else []
     candidates = fresh if backlog_trial else new or fallback
+    retry_with_preview = below_weekly_target and not candidates
+    if retry_with_preview:
+        eligible = {row[0] for row in db.execute(f"SELECT post_id FROM posts WHERE {_VIDEO_RETRY_ELIGIBILITY}")}
+        candidates = [item for item in fresh if item.post.post_id in eligible and any(
+            media.media_type in {"video", "animated_gif"} and media.preview_image_url for media in item.post.media
+        )]
     candidates.sort(key=lambda item: _priority(item, growth.get(item.post.post_id, 0)), reverse=True)
     attempts = 0
     for item in candidates:
         if _reserve(db, item.post.post_id, research_limit, submission_limit, from_initial_feed=backlog_trial,
                     rolling=rolling, research_since=research_since, research_total=research_total, cutoff=cutoff,
-                    submissions_per_day=submissions_per_day, scoring=scoring):
+                    submissions_per_day=submissions_per_day, scoring=scoring,
+                    retry_with_preview=retry_with_preview):
             age_limit = late_age_limits.get(item.post.post_id, _FRESHNESS_SECONDS)
             write_attempted = _process(db, item, max_age_seconds=age_limit, cutoff=cutoff, evaluate=scoring is not None)
             attempts += 1
@@ -392,6 +413,7 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
     researched, used, session = _usage(db, window_start=now - _DAY_SECONDS if rolling else None,
                                       research_since=research_since)
     _log("poll", candidate_count=len(posts), fresh_candidates=len(new), late_candidates=len(fallback),
+         preview_retry_candidates=len(candidates) if retry_with_preview else 0,
          checked=attempts, filtered=filtered,
          counts=counts, research_used=researched, research_limit=research_limit, publication_slots_used=used,
          session_research=session if research_total else None,
@@ -418,7 +440,7 @@ def _initialize(db: sqlite3.Connection) -> None:
         for column, data_type in (
             ("submit_started", "REAL"), ("outcome", "TEXT"), ("research_seconds", "REAL"),
             ("evidence_count", "INTEGER"), ("media_input", "TEXT"), ("claim_opinion_score", "REAL"),
-            ("model_cost_ticks", "INTEGER"),
+            ("model_cost_ticks", "INTEGER"), ("previous_research_started", "REAL"), ("previous_model_cost_ticks", "INTEGER"),
         ):
             if column not in columns:
                 db.execute(f"ALTER TABLE posts ADD COLUMN {column} {data_type}")

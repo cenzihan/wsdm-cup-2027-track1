@@ -12,7 +12,7 @@ from cnapi.get_api_eligible_posts import (
     _parse_posts_eligible_response,
     get_posts_eligible_for_notes,
 )
-from data_models import NoteResult, Post, PostWithContext, ProposedMisleadingNote
+from data_models import Media, NoteResult, Post, PostWithContext, ProposedMisleadingNote
 from scoring import DAY_SECONDS, ScoringRun
 
 
@@ -170,6 +170,44 @@ class LiveWriterTest(unittest.TestCase):
             live_writer._poll(self.db, 100, 10, None, rolling=True, scoring=scoring, reconcile=False)
             process.assert_called_once_with(self.db, requested, max_age_seconds=18 * 3600, cutoff=None, evaluate=True)
 
+    def test_recent_video_evidence_failure_can_retry_once_with_a_preview(self):
+        scoring = ScoringRun(datetime(2026, 12, 12, tzinfo=UTC).timestamp(), Path("unused.json"))
+        now = scoring.starts_at + DAY_SECONDS
+        retry, rejected, unresolved, fresh = [candidate(str(post_id)) for post_id in range(4)]
+        for item in (retry, rejected, unresolved):
+            item.post.media = [Media(media_type="video", media_key="video-key",
+                                    preview_image_url="https://pbs.twimg.com/amplify_video_thumb/123/img/preview.jpg")]
+        with self.db:
+            self.db.execute("INSERT INTO run VALUES (1)")
+            self.db.executemany("""
+                INSERT INTO posts (post_id, phase, outcome, media_input, research_started, model_cost_ticks)
+                VALUES (?, ?, ?, 'video_unavailable', ?, 10)
+                """, [("0", "skipped", "no_verified_source", now - 30),
+                      ("1", "skipped", "claim_opinion_nonpositive", now - 30),
+                      ("2", "submission_unresolved", "no_verified_source", now - 30)])
+        with (
+            patch.object(ScoringRun, "grant_hold", return_value=None),
+            patch("live_writer.time.time", return_value=now),
+            patch("live_writer._remaining_write_quota", return_value=10),
+            patch("live_writer.get_posts_eligible_for_notes", return_value=[retry, rejected, unresolved, fresh]),
+            patch("live_writer._process", return_value=False) as process,
+        ):
+            live_writer._poll(self.db, 100, 5, None, rolling=True, scoring=scoring, reconcile=False)
+            process.assert_called_once_with(self.db, fresh, max_age_seconds=8 * 3600, cutoff=None, evaluate=True)
+            process.reset_mock()
+            live_writer._poll(self.db, 100, 5, None, rolling=True, scoring=scoring, reconcile=False)
+            process.assert_called_once_with(self.db, retry, max_age_seconds=8 * 3600, cutoff=None, evaluate=True)
+            self.assertEqual(live_writer._usage(self.db, window_start=now - 60, research_since=now)[::2], (5, 2))
+            self.assertEqual(self.db.execute("""
+                SELECT research_started, model_cost_ticks, previous_research_started, previous_model_cost_ticks
+                FROM posts WHERE post_id='0'
+                """).fetchone(), (now, None, now - 30, 10))
+            with self.db:
+                self.db.execute("UPDATE posts SET phase='skipped' WHERE post_id='0'")
+            process.reset_mock()
+            live_writer._poll(self.db, 100, 6, None, rolling=True, scoring=scoring, reconcile=False)
+            process.assert_not_called()
+
     def test_scoring_records_a_nonpositive_evaluation_without_publishing(self):
         self.assertTrue(live_writer._reserve(self.db, "100", 8, None))
         result = NoteResult(note=ProposedMisleadingNote(post_id="100", note_text="Verified draft", misleading_tags=[]))
@@ -292,7 +330,10 @@ class LiveWriterTest(unittest.TestCase):
             self.assertIsNone(scoring.grant_hold(self.db, start + DAY_SECONDS * 2))
             self.assertEqual(scoring.grant_hold(self.db, expiry), "grant_verification_expired")
             with self.db:
-                self.db.execute("UPDATE posts SET model_cost_ticks = 1_100_000_000 WHERE post_id='paid'")
+                self.db.execute("""
+                    UPDATE posts SET previous_model_cost_ticks=model_cost_ticks, previous_research_started=research_started,
+                        model_cost_ticks=100_000_000 WHERE post_id='paid'
+                    """)
             self.assertEqual(scoring.grant_hold(self.db, start + DAY_SECONDS * 2), "grant_batch_limit")
 
     def test_pilot_attempt_cap_and_cutoff(self):
