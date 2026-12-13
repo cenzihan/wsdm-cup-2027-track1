@@ -149,6 +149,27 @@ class LiveWriterTest(unittest.TestCase):
             live_writer._poll(self.db, 100, 10, None, rolling=True, scoring=scoring, reconcile=False)
             process.assert_called_once_with(self.db, active, max_age_seconds=12 * 3600, cutoff=None, evaluate=True)
 
+    def test_requested_older_posts_need_recent_growth_and_still_require_evaluation(self):
+        scoring = ScoringRun(datetime(2026, 12, 12, tzinfo=UTC).timestamp(), Path("unused.json"))
+        requested, slow, unrequested, stale = [candidate(str(post_id)) for post_id in range(4)]
+        for item in (requested, slow, unrequested, stale):
+            item.post.created_at -= timedelta(hours=19 if item is stale else 16)
+            if item is not unrequested:
+                item.note_request_suggestions = [{"suggestion": "Check the governing record."}]
+        growth = {"0": 7000, "1": 2900, "2": 7000, "3": 15000}
+        with self.db:
+            self.db.execute("INSERT INTO run VALUES (1)")
+        with (
+            patch.object(ScoringRun, "grant_hold", return_value=None),
+            patch("live_writer.time.time", return_value=scoring.starts_at + DAY_SECONDS),
+            patch("live_writer._remaining_write_quota", return_value=10),
+            patch("live_writer.get_posts_eligible_for_notes", return_value=[requested, slow, unrequested, stale]),
+            patch("live_writer._feed_growth", return_value=growth),
+            patch("live_writer._process", return_value=False) as process,
+        ):
+            live_writer._poll(self.db, 100, 10, None, rolling=True, scoring=scoring, reconcile=False)
+            process.assert_called_once_with(self.db, requested, max_age_seconds=18 * 3600, cutoff=None, evaluate=True)
+
     def test_scoring_records_a_nonpositive_evaluation_without_publishing(self):
         self.assertTrue(live_writer._reserve(self.db, "100", 8, None))
         result = NoteResult(note=ProposedMisleadingNote(post_id="100", note_text="Verified draft", misleading_tags=[]))

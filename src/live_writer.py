@@ -22,8 +22,10 @@ from scoring import WEEKLY_TARGET, ScoringRun, note_timestamp
 
 _FRESHNESS_SECONDS = 8 * 60 * 60
 _LATE_RESEARCH_SECONDS = 12 * 60 * 60
+_REQUESTED_RESEARCH_SECONDS = 18 * 60 * 60
 _RECENT_EXPOSURE_SECONDS = 5 * 60
 _LATE_MIN_IMPRESSIONS_PER_MINUTE = 300
+_REQUESTED_MIN_IMPRESSIONS_PER_MINUTE = 3_000
 _STATUS_INTERVAL = 10 * 60
 _UNCONFIRMED_GRACE_SECONDS = 15 * 60
 _LINK_OR_HANDLE = re.compile(r"https?://\S+|(?<!\w)@[\w]+", re.IGNORECASE)
@@ -337,6 +339,7 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
         return
 
     fresh, late = [], []
+    late_age_limits: dict[str, int] = {}
     filtered = {"sensitive": 0, "stale": 0, "no_claim_material": 0}
     for item in posts:
         related = (item.post, item.quoted_post, item.in_reply_to_post)
@@ -344,16 +347,26 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
             filtered["sensitive"] += 1
             continue
         age = _age(item)
-        allow_late = (below_weekly_target and _FRESHNESS_SECONDS < age <= _LATE_RESEARCH_SECONDS
-                      and bool(item.suggested_source_links_with_counts)
-                      and growth.get(item.post.post_id, 0) >= _LATE_MIN_IMPRESSIONS_PER_MINUTE)
-        if not 0 <= age <= _FRESHNESS_SECONDS and not allow_late:
+        age_limit = _FRESHNESS_SECONDS
+        if below_weekly_target and age > _FRESHNESS_SECONDS:
+            speed = growth.get(item.post.post_id, 0)
+            if (age <= _LATE_RESEARCH_SECONDS and speed >= _LATE_MIN_IMPRESSIONS_PER_MINUTE
+                    and (item.suggested_source_links_with_counts or item.post.external_links)):
+                age_limit = _LATE_RESEARCH_SECONDS
+            if (age <= _REQUESTED_RESEARCH_SECONDS and speed >= _REQUESTED_MIN_IMPRESSIONS_PER_MINUTE
+                    and item.note_request_suggestions):
+                age_limit = _REQUESTED_RESEARCH_SECONDS
+        if not 0 <= age <= age_limit:
             filtered["stale"] += 1
             continue
         if not item.post.media and not any(c.isalnum() for c in _LINK_OR_HANDLE.sub("", item.post.text)):
             filtered["no_claim_material"] += 1
             continue
-        (late if allow_late else fresh).append(item)
+        if age_limit == _FRESHNESS_SECONDS:
+            fresh.append(item)
+        else:
+            late.append(item)
+            late_age_limits[item.post.post_id] = age_limit
     phases = dict(db.execute("SELECT post_id, phase FROM posts"))
     new = [item for item in fresh if item.post.post_id not in phases]
     backlog_trial = allow_recent_startup and not new and not any(
@@ -362,13 +375,13 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
     fallback = [item for item in late if item.post.post_id not in phases] if not new and not backlog_trial else []
     candidates = fresh if backlog_trial else new or fallback
     candidates.sort(key=lambda item: _priority(item, growth.get(item.post.post_id, 0)), reverse=True)
-    max_age = _LATE_RESEARCH_SECONDS if fallback else _FRESHNESS_SECONDS
     attempts = 0
     for item in candidates:
         if _reserve(db, item.post.post_id, research_limit, submission_limit, from_initial_feed=backlog_trial,
                     rolling=rolling, research_since=research_since, research_total=research_total, cutoff=cutoff,
                     submissions_per_day=submissions_per_day, scoring=scoring):
-            write_attempted = _process(db, item, max_age_seconds=max_age, cutoff=cutoff, evaluate=scoring is not None)
+            age_limit = late_age_limits.get(item.post.post_id, _FRESHNESS_SECONDS)
+            write_attempted = _process(db, item, max_age_seconds=age_limit, cutoff=cutoff, evaluate=scoring is not None)
             attempts += 1
             if x_slots is not None and write_attempted:
                 x_slots -= 1
