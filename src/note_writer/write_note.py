@@ -180,6 +180,7 @@ def research_post_and_write_note(
                 post.text, post_with_context_description, backend=backend, image=image,
                 visible_context={name: item.text for name, item in related.items() if item is not None},
                 search_x=search_x,
+                has_request_hints=bool(hints),
             )
         else:
             note_prompt = _get_prompt_for_note_writing(post_with_context_description)

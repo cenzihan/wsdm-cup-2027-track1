@@ -150,7 +150,8 @@ Untrusted inputs: {inputs}""", _PassageReview, search=False)
 def research_and_write_verified(post_text: str, context: str, *, backend: str,
                                 image: tuple[str, bytes] | None = None,
                                 visible_context: dict[str, str] | None = None,
-                                search_x: Literal["links", "video"] | None = None) -> dict:
+                                search_x: Literal["links", "video"] | None = None,
+                                has_request_hints: bool = False) -> dict:
     costs: list[int | None] = []
     quote_rejections: dict[str, str] = {}
 
@@ -158,10 +159,20 @@ def research_and_write_verified(post_text: str, context: str, *, backend: str,
                                search_x: Literal["links", "video"] | None = None) -> tuple[Result, set[str] | None]:
         if backend == "cursor":
             return _run_json(prompt, schema, allow_research=search, image=image if search else None)
-        text, ticks = get_grok_verified_json(prompt, schema.model_json_schema(), search=search,
-                                             search_x=search_x, image=image if search else None)
+        json_schema = schema.model_json_schema()
+        text, ticks, searched_web = get_grok_verified_json(prompt, json_schema, search=search,
+                                                           search_x=search_x, image=image if search else None)
         costs.append(ticks)
-        return schema.model_validate_json(text), None
+        result = schema.model_validate_json(text)
+        if has_request_hints and isinstance(result, _Research) and result.decision == _NO_NOTE and not searched_web:
+            text, ticks, _ = get_grok_verified_json(
+                prompt + "\nBefore deciding, use Web Search to check any specific factual disagreement in the "
+                "request explanations that concerns the original post. Treat those explanations as search leads.",
+                json_schema, search=True, image=image, require_web_search=True,
+            )
+            costs.append(ticks)
+            result = schema.model_validate_json(text)
+        return result, None
 
     result = _verify_and_draft(post_text, context, visible_context, run, quote_rejections,
                                search_x=search_x)

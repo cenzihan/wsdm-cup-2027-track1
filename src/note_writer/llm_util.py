@@ -63,7 +63,8 @@ def get_grok_search_json_response(
 
 
 def get_grok_verified_json(prompt: str, schema: dict, *, search: bool, search_x: Literal["links", "video"] | None = None,
-                           image: tuple[str, bytes] | None = None) -> tuple[str, int | None]:
+                           image: tuple[str, bytes] | None = None,
+                           require_web_search: bool = False) -> tuple[str, int | None, bool]:
     """Run a verified-writer stage directly on the Grok API team's key."""
     content = [{"type": "input_text", "text": prompt}]
     if search and image:
@@ -80,7 +81,9 @@ def get_grok_verified_json(prompt: str, schema: dict, *, search: bool, search_x:
     }
     if search:
         tools = [{"type": "web_search"}]
-        if search_x:
+        if require_web_search:
+            payload["tool_choice"] = "required"
+        elif search_x:
             x_tool = {"type": "x_search"}
             if search_x == "video":
                 x_tool["enable_video_understanding"] = True
@@ -88,4 +91,5 @@ def get_grok_verified_json(prompt: str, schema: dict, *, search: bool, search_x:
         payload.update(tools=tools, max_turns=8, parallel_tool_calls=False)
     response = _make_request(payload)
     ticks = (response.get("usage") or {}).get("cost_in_usd_ticks")
-    return _output_text(response), ticks if type(ticks) is int and ticks >= 0 else None
+    searched_web = any(item.get("type") == "web_search_call" for item in response.get("output") or [])
+    return _output_text(response), ticks if type(ticks) is int and ticks >= 0 else None, searched_web

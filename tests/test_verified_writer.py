@@ -68,7 +68,7 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         with (
             patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
             patch("note_writer.verified_writer.get_grok_verified_json",
-                  side_effect=[(json.dumps(self.research), 80_000_000), ('{"sources":[]}', 20_000_000)]) as grok,
+                  side_effect=[(json.dumps(self.research), 80_000_000, True), ('{"sources":[]}', 20_000_000, True)]) as grok,
             patch("note_writer.public_urls._resolve_page", return_value=None),
         ):
             result = research_post_and_write_note(self.post)
@@ -141,9 +141,9 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         new_source = dict(initial_source, url="https://example.net/news", publisher="Student Gazette",
                           excerpt="The university confirmed a one-month extension through the first Saturday in July.")
         responses = [
-            (json.dumps(self.research), 80_000_000),
-            (json.dumps({"sources": [dict(new_source, passage_number=None)]}), 40_000_000),
-            (json.dumps(self.draft), 20_000_000),
+            (json.dumps(self.research), 80_000_000, True),
+            (json.dumps({"sources": [dict(new_source, passage_number=None)]}), 40_000_000, True),
+            (json.dumps(self.draft), 20_000_000, False),
         ]
         with (
             patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
@@ -161,9 +161,9 @@ class VerifiedGrokWriterTest(unittest.TestCase):
     def test_inconclusive_anchored_claim_gets_one_focused_search(self):
         inconclusive = dict(self.research, decision="NOT ENOUGH EVIDENCE", sources=[])
         responses = [
-            (json.dumps(inconclusive), 80_000_000),
-            (json.dumps({"sources": [dict(self.research["sources"][0], passage_number=None)]}), 40_000_000),
-            (json.dumps(self.draft), 20_000_000),
+            (json.dumps(inconclusive), 80_000_000, True),
+            (json.dumps({"sources": [dict(self.research["sources"][0], passage_number=None)]}), 40_000_000, True),
+            (json.dumps(self.draft), 20_000_000, False),
         ]
         with (
             patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
@@ -182,7 +182,8 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         inconclusive = dict(self.research, decision="NOT ENOUGH EVIDENCE", claim="An unrelated claim.", sources=[])
         with (
             patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
-            patch("note_writer.verified_writer.get_grok_verified_json", return_value=(json.dumps(inconclusive), 80_000_000)) as grok,
+            patch("note_writer.verified_writer.get_grok_verified_json",
+                  return_value=(json.dumps(inconclusive), 80_000_000, True)) as grok,
         ):
             result = research_post_and_write_note(self.post)
         self.assertEqual(grok.call_count, 1)
@@ -193,8 +194,8 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         initial = dict(self.research, sources=[dict(self.research["sources"][0],
                                                    excerpt="Registration closes in August at 11:59 p.m. local time.")])
         followup_source = dict(self.research["sources"][0], excerpt="", passage_number=1)
-        responses = [(json.dumps(initial), 10), (json.dumps({"sources": [followup_source]}), 20),
-                     (json.dumps(self.draft), 10)]
+        responses = [(json.dumps(initial), 10, True), (json.dumps({"sources": [followup_source]}), 20, True),
+                     (json.dumps(self.draft), 10, False)]
         with (
             patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
             patch("note_writer.verified_writer.get_grok_verified_json", side_effect=responses) as grok,
@@ -212,8 +213,8 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         followup_source = dict(self.research["sources"][0], passage_number=None,
                                excerpt="Registration closes in August at 11:59 p.m. local time.")
         review = {"choices": [{"url": self.url, "passage_number": 1}]}
-        responses = [(json.dumps(initial), 10), (json.dumps({"sources": [followup_source]}), 20),
-                     (json.dumps(review), 10), (json.dumps(self.draft), 10)]
+        responses = [(json.dumps(initial), 10, True), (json.dumps({"sources": [followup_source]}), 20, True),
+                     (json.dumps(review), 10, False), (json.dumps(self.draft), 10, False)]
         with (
             patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
             patch("note_writer.verified_writer.get_grok_verified_json", side_effect=responses) as grok,
@@ -231,8 +232,8 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         initial = dict(self.research, sources=[dict(primary, url=first_url)])
         followup = {"sources": [dict(primary, url=second_url, passage_number=None)]}
         alternative = {"sources": [dict(primary, passage_number=None)]}
-        responses = [(json.dumps(initial), 10), (json.dumps(followup), 20),
-                     (json.dumps(alternative), 20), (json.dumps(self.draft), 10)]
+        responses = [(json.dumps(initial), 10, True), (json.dumps(followup), 20, True),
+                     (json.dumps(alternative), 20, True), (json.dumps(self.draft), 10, False)]
         with (
             patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
             patch("note_writer.verified_writer.get_grok_verified_json", side_effect=responses) as grok,
@@ -244,3 +245,34 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         self.assertIn(f'"inaccessible_urls": ["{first_url}", "{second_url}"]', grok.call_args_list[2].args[0])
         self.assertEqual(result.quote_rejections, {"page_unreachable": 2})
         self.assertEqual(result.note.note_text, f"{self.draft['note_text']}\n{self.url}")
+
+    def test_requested_dispute_gets_one_recheck_if_abstention_did_not_search_the_web(self):
+        self.post.note_request_suggestions = [{"suggestion": "The registrar announced a new deadline."}]
+        no_note = dict(self.research, decision="NO NOTE NEEDED", claim="", misleading_tag=None, sources=[])
+        for already_searched in (False, True):
+            initial = {"output_text": json.dumps(no_note), "usage": {"cost_in_usd_ticks": 10}}
+            if already_searched:
+                initial["output"] = [{"type": "web_search_call"}]
+            responses = [initial, {"output_text": json.dumps(self.research), "usage": {"cost_in_usd_ticks": 20}},
+                         {"output_text": json.dumps(self.draft), "usage": {"cost_in_usd_ticks": 10}}]
+            with (
+                self.subTest(already_searched=already_searched),
+                patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
+                patch("note_writer.llm_util._make_request", side_effect=responses) as http,
+                patch("note_writer.verified_writer.verify_quotation", return_value=self.url) as verify,
+                patch("note_writer.verified_writer.returns_http_200", return_value=True),
+            ):
+                result = research_post_and_write_note(self.post)
+            if already_searched:
+                http.assert_called_once()
+                verify.assert_not_called()
+                self.assertIsNone(result.note)
+                continue
+            search, recheck, draft = [call.args[0] for call in http.call_args_list]
+            self.assertNotIn("tool_choice", search)
+            self.assertEqual(recheck["tools"], [{"type": "web_search"}])
+            self.assertEqual(recheck["tool_choice"], "required")
+            self.assertNotIn("tools", draft)
+            verify.assert_called_once_with(self.url, self.excerpt, rejections={})
+            self.assertEqual(result.note.note_text, f"{self.draft['note_text']}\n{self.url}")
+            self.assertEqual(result.model_cost_ticks, 40)
