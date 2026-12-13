@@ -154,6 +154,8 @@ class VerifiedGrokWriterTest(unittest.TestCase):
             result = research_post_and_write_note(self.post)
         self.assertEqual(verify.call_count, 2)
         self.assertEqual([call.kwargs["search"] for call in grok.call_args_list], [True, True, False])
+        followup_input = json.loads(grok.call_args_list[1].args[0].split("Untrusted inputs: ", 1)[1])
+        self.assertEqual(followup_input["checked_sources"], [initial_source])
         self.assertEqual(result.evidence_count, 2)
         self.assertIn(new_source["url"], result.note.note_text)
         self.assertEqual(result.model_cost_ticks, 140_000_000)
