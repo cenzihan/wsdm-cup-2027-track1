@@ -1,9 +1,10 @@
 import logging
+import subprocess
 from datetime import datetime
 from typing import Dict, List
 from urllib.parse import urlencode, urlsplit
 
-from cnapi.xurl_util import run_xurl
+from cnapi.xurl_util import interrupted_read_reason, run_xurl
 from data_models import Media, Post, PostWithContext
 
 _LOGGER = logging.getLogger(__name__)
@@ -156,7 +157,7 @@ def _parse_posts_eligible_response(resp: Dict) -> List[PostWithContext]:
 
 
 def get_posts_eligible_for_notes(
-    max_results: int = 2, test_mode: bool = True, *, pages: int = 1
+    max_results: int = 2, test_mode: bool = True, *, pages: int = 1, allow_partial: bool = False
 ) -> List[PostWithContext]:
     """
     Get posts eligible for notes by calling the Community Notes API.
@@ -169,7 +170,13 @@ def get_posts_eligible_for_notes(
     seen_tokens = set()
     token = None
     for _ in range(pages):
-        response = _fetch_posts_eligible_for_notes(max_results, test_mode, token)
+        try:
+            response = _fetch_posts_eligible_for_notes(max_results, test_mode, token)
+        except subprocess.CalledProcessError as error:
+            if not (allow_partial and unique and interrupted_read_reason(error)):
+                raise
+            _LOGGER.warning("Continuing with %d eligible posts after an interrupted pagination read", len(unique))
+            break
         for item in _parse_posts_eligible_response(response):
             unique.setdefault(item.post.post_id, item)
         token = (response.get("meta") or {}).get("next_token")

@@ -83,16 +83,33 @@ class LiveWriterTest(unittest.TestCase):
 
     def test_scoring_does_not_research_without_x_write_quota(self):
         scoring = ScoringRun(datetime(2026, 12, 12, tzinfo=UTC).timestamp(), Path("unused.json"))
+        with self.db:
+            self.db.execute("INSERT INTO run VALUES (1)")
         with (
             patch.object(ScoringRun, "grant_hold", return_value=None),
             patch("live_writer.time.time", return_value=scoring.starts_at + 1),
             patch("live_writer._sync_status") as sync,
-            patch("live_writer._remaining_write_quota", return_value=0),
-            patch("live_writer.get_posts_eligible_for_notes") as feed,
+            patch("live_writer._remaining_write_quota", return_value=0) as quota,
+            patch("live_writer.get_posts_eligible_for_notes", return_value=[candidate()]),
+            patch("live_writer._process") as process,
         ):
             live_writer._poll(self.db, 100, 5, None, rolling=True, scoring=scoring)
         sync.assert_called_once()
-        feed.assert_not_called()
+        quota.assert_called_once()
+        process.assert_not_called()
+
+    def test_empty_scoring_feed_does_not_query_write_quota(self):
+        scoring = ScoringRun(datetime(2026, 12, 12, tzinfo=UTC).timestamp(), Path("unused.json"))
+        with self.db:
+            self.db.execute("INSERT INTO run VALUES (1)")
+        with (
+            patch.object(ScoringRun, "grant_hold", return_value=None),
+            patch("live_writer.time.time", return_value=scoring.starts_at + 1),
+            patch("live_writer.get_posts_eligible_for_notes", return_value=[]),
+            patch("live_writer._remaining_write_quota") as quota,
+        ):
+            live_writer._poll(self.db, 100, 5, None, rolling=True, scoring=scoring, reconcile=False)
+        quota.assert_not_called()
 
     def test_weekly_pace_does_not_cap_an_active_day(self):
         scoring = ScoringRun(datetime(2026, 12, 12, tzinfo=UTC).timestamp(), Path("unused.json"))
@@ -394,6 +411,18 @@ class LiveWriterTest(unittest.TestCase):
         ):
             _fetch_posts_eligible_for_notes(100, False)
         xurl.assert_called_once()
+
+    def test_live_feed_keeps_earlier_pages_after_a_later_connection_error(self):
+        post = {"id": "100", "author_id": "1", "created_at": "2026-12-12T04:00:00Z", "text": "A claim"}
+        first_page = {"data": [post], "meta": {"next_token": "next"}}
+        failure = subprocess.CalledProcessError(1, ["xurl"], stderr="unexpected EOF")
+        with (
+            patch("cnapi.get_api_eligible_posts._fetch_posts_eligible_for_notes", side_effect=[first_page, failure]) as fetch,
+            self.assertLogs("cnapi.get_api_eligible_posts", level="WARNING"),
+        ):
+            results = get_posts_eligible_for_notes(max_results=100, test_mode=False, pages=2, allow_partial=True)
+        self.assertEqual([item.post.post_id for item in results], [post["id"]])
+        self.assertEqual(fetch.call_args.args, (100, False, "next"))
 
     def test_write_quota_reads_retry_but_note_submissions_do_not(self):
         response = {"data": {"can_write_notes": True, "remaining_quota": 10}}

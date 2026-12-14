@@ -8,6 +8,15 @@ from typing import Any
 _LOGGER = logging.getLogger(__name__)
 
 
+def interrupted_read_reason(error: subprocess.CalledProcessError) -> str | None:
+    message = (error.stderr or "").casefold()
+    if "tls" in message and "timeout" in message:
+        return "a TLS timeout"
+    if re.search(r"\beof\b", message):
+        return "an interrupted connection"
+    return None
+
+
 def run_xurl(cmd: list[str], verbose_if_failed: bool = False, *, retry_read: bool = False) -> dict[str, Any]:
     """Run xurl and optionally retry a read once after a connection error."""
     auth = os.getenv("WSDM_X_AUTH")
@@ -19,11 +28,8 @@ def run_xurl(cmd: list[str], verbose_if_failed: bool = False, *, retry_read: boo
         try:
             completed = subprocess.run(cmd, check=True, encoding="utf-8", capture_output=True, timeout=45)
         except subprocess.CalledProcessError as exc:
-            message = (exc.stderr or "").casefold()
-            tls_timeout = "tls" in message and "timeout" in message
-            eof = re.search(r"\beof\b", message) is not None
-            if retry_read and (tls_timeout or eof):
-                reason = "a TLS timeout" if tls_timeout else "an interrupted connection"
+            reason = interrupted_read_reason(exc) if retry_read else None
+            if reason:
                 _LOGGER.warning("Retrying X read %s after %s", cmd[-1].partition("?")[0], reason)
                 retry_read = False
                 continue

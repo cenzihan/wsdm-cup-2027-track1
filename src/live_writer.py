@@ -340,12 +340,10 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
             _log("ratings_only", publication_slots_used=used, research_used=researched,
                  session_research=session if research_total else None)
         return
-    x_slots = _remaining_write_quota() if scoring else None
-    if x_slots == 0:
-        if reconcile:
-            _log("x_quota_hold", remaining_quota=x_slots)
-        return
-    posts = get_posts_eligible_for_notes(max_results=size, test_mode=False, pages=2 if scoring else 1)
+    if scoring:
+        posts = get_posts_eligible_for_notes(max_results=size, test_mode=False, pages=2, allow_partial=True)
+    else:
+        posts = get_posts_eligible_for_notes(max_results=size, test_mode=False, pages=1)
     growth = _feed_growth(db, posts)
     if not db.execute("SELECT 1 FROM run WHERE initial_snapshot=1").fetchone():
         with db:
@@ -400,6 +398,11 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
         candidates = [item for item in fresh if item.post.post_id in eligible and any(
             media.media_type in {"video", "animated_gif"} and media.preview_image_url for media in item.post.media
         )]
+    x_slots = _remaining_write_quota() if scoring and candidates else None
+    if x_slots == 0:
+        if reconcile:
+            _log("x_quota_hold", remaining_quota=x_slots)
+        return
     candidates.sort(key=lambda item: (late_age_limits.get(item.post.post_id, _FRESHNESS_SECONDS) <= _REQUESTED_RESEARCH_SECONDS,
                                       _priority(item, growth.get(item.post.post_id, 0))), reverse=True)
     attempts = 0
