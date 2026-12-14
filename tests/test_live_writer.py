@@ -396,18 +396,20 @@ class LiveWriterTest(unittest.TestCase):
         xurl.assert_called_once()
 
     def test_write_quota_reads_retry_but_note_submissions_do_not(self):
-        failure = subprocess.CalledProcessError(1, ["xurl"], stderr="net/http: TLS handshake timeout")
         response = {"data": {"can_write_notes": True, "remaining_quota": 10}}
         success = subprocess.CompletedProcess(["xurl"], 0, stdout=json.dumps(response))
-        with patch("cnapi.xurl_util.subprocess.run", side_effect=[failure, success]) as xurl:
-            self.assertEqual(live_writer._remaining_write_quota(), 10)
-        self.assertEqual(xurl.call_count, 2)
-        with (
-            patch("cnapi.xurl_util.subprocess.run", side_effect=failure) as xurl,
-            self.assertRaises(subprocess.CalledProcessError),
-        ):
-            run_xurl(["xurl", "-X", "POST", "/2/notes", "-d", "{}"])
-        xurl.assert_called_once()
+        for message in ("net/http: TLS handshake timeout", "unexpected EOF"):
+            with self.subTest(message=message):
+                failure = subprocess.CalledProcessError(1, ["xurl"], stderr=message)
+                with patch("cnapi.xurl_util.subprocess.run", side_effect=[failure, success]) as xurl:
+                    self.assertEqual(live_writer._remaining_write_quota(), 10)
+                self.assertEqual(xurl.call_count, 2)
+                with (
+                    patch("cnapi.xurl_util.subprocess.run", side_effect=failure) as xurl,
+                    self.assertRaises(subprocess.CalledProcessError),
+                ):
+                    run_xurl(["xurl", "-X", "POST", "/2/notes", "-d", "{}"])
+                xurl.assert_called_once()
 
     def test_feed_exposes_expanded_links_without_changing_the_full_post_text(self):
         post = {"id": "100", "author_id": "1", "created_at": "2026-12-12T04:00:00Z", "text": "See https://t.co/abc",

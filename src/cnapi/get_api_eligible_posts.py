@@ -36,7 +36,7 @@ def _fetch_posts_eligible_for_notes(
         "xurl",
         path,
     ]
-    return run_xurl(cmd, retry_tls_read=True)
+    return run_xurl(cmd, retry_read=True)
 
 
 def _external_links(item: dict) -> list[str]:

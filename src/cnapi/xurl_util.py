@@ -1,14 +1,15 @@
 import json
 import logging
 import os
+import re
 import subprocess
 from typing import Any
 
 _LOGGER = logging.getLogger(__name__)
 
 
-def run_xurl(cmd: list[str], verbose_if_failed: bool = False, *, retry_tls_read: bool = False) -> dict[str, Any]:
-    """Run xurl and optionally retry a read once after a TLS timeout."""
+def run_xurl(cmd: list[str], verbose_if_failed: bool = False, *, retry_read: bool = False) -> dict[str, Any]:
+    """Run xurl and optionally retry a read once after a connection error."""
     auth = os.getenv("WSDM_X_AUTH")
     if auth:
         if auth not in {"oauth1", "oauth2"}:
@@ -19,9 +20,12 @@ def run_xurl(cmd: list[str], verbose_if_failed: bool = False, *, retry_tls_read:
             completed = subprocess.run(cmd, check=True, encoding="utf-8", capture_output=True, timeout=45)
         except subprocess.CalledProcessError as exc:
             message = (exc.stderr or "").casefold()
-            if retry_tls_read and "tls" in message and "timeout" in message:
-                _LOGGER.warning("Retrying X read %s after a TLS timeout", cmd[-1].partition("?")[0])
-                retry_tls_read = False
+            tls_timeout = "tls" in message and "timeout" in message
+            eof = re.search(r"\beof\b", message) is not None
+            if retry_read and (tls_timeout or eof):
+                reason = "a TLS timeout" if tls_timeout else "an interrupted connection"
+                _LOGGER.warning("Retrying X read %s after %s", cmd[-1].partition("?")[0], reason)
+                retry_read = False
                 continue
             if verbose_if_failed:
                 print(exc.stderr)
