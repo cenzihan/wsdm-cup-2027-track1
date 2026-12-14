@@ -27,7 +27,13 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         self.post.note_request_suggestions = [{"suggestion": "Look for the registrar's updated calendar."}]
         linked_url = "https://example.net/announcement"
         linked_excerpt = "The announcement linked by the post refers to a preliminary June deadline."
+        suggested_url = "https://example.edu/guidance"
+        suggested_excerpt = "An independent directory links to the registrar's updated calendar."
         self.post.post.external_links = [linked_url]
+        self.post.suggested_source_links_with_counts = [
+            {"url": linked_url, "count": 2}, {"url": suggested_url, "count": 1},
+            {"url": "https://example.edu/archive", "count": 1},
+        ]
         responses = [
             {"output_text": json.dumps(self.research), "usage": {"cost_in_usd_ticks": 80_000_000}},
             {"output_text": json.dumps(self.draft), "usage": {"cost_in_usd_ticks": 20_000_000}},
@@ -35,13 +41,16 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         with (
             patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified", "WSDM_GROK_MODEL": "grok-4.3"}),
             patch("note_writer.llm_util._make_request", side_effect=responses) as http,
-            patch("note_writer.write_note.citation_passages", return_value=[linked_excerpt]) as linked_page,
+            patch("note_writer.write_note.citation_passages",
+                  side_effect=[[linked_excerpt], [suggested_excerpt]]) as linked_page,
             patch("note_writer.verified_writer.verify_quotation", return_value=self.url) as verify,
             patch("note_writer.verified_writer.returns_http_200", return_value=True),
         ):
             result = research_post_and_write_note(self.post)
         verify.assert_called_once_with(self.url, self.excerpt, rejections={})
-        linked_page.assert_called_once_with(linked_url, self.post.post.text)
+        self.assertEqual([call.args for call in linked_page.call_args_list], [
+            (linked_url, self.post.post.text), (suggested_url, self.post.post.text),
+        ])
         self.assertEqual(http.call_count, 2)
         search, draft = [call.args[0] for call in http.call_args_list]
         self.assertEqual(search["tools"], [{"type": "web_search"}])
@@ -53,9 +62,13 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         self.assertIn("registrar's updated calendar", search["input"][0]["content"][0]["text"])
         self.assertIn(linked_url, search["input"][0]["content"][0]["text"])
         self.assertIn(linked_excerpt, search["input"][0]["content"][0]["text"])
+        self.assertIn(suggested_url, search["input"][0]["content"][0]["text"])
+        self.assertIn(suggested_excerpt, search["input"][0]["content"][0]["text"])
         self.assertNotIn("registrar's updated calendar", draft["input"][0]["content"][0]["text"])
         self.assertNotIn(linked_url, draft["input"][0]["content"][0]["text"])
         self.assertNotIn(linked_excerpt, draft["input"][0]["content"][0]["text"])
+        self.assertNotIn(suggested_url, draft["input"][0]["content"][0]["text"])
+        self.assertNotIn(suggested_excerpt, draft["input"][0]["content"][0]["text"])
         self.assertEqual(result.note.note_text, f"{self.draft['note_text']}\n{self.url}")
         self.assertEqual(result.model_cost_ticks, 100_000_000)
 

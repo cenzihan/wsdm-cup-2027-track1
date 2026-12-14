@@ -119,24 +119,31 @@ Post text:
     return description
 
 
-def _suggested_x_source_links(post_with_context: PostWithContext) -> list[str]:
-    source_links = []
+def _suggested_source_links(post_with_context: PostWithContext) -> tuple[list[str], list[str]]:
+    x_links, web_links = [], []
     for suggestion in post_with_context.suggested_source_links_with_counts[:5]:
-        url = str(suggestion.get("url", ""))
+        url = suggestion.get("url")
+        if not isinstance(url, str):
+            continue
         try:
             parts = urlsplit(url)
         except ValueError:
             continue
-        match = re.fullmatch(r"/(?:[A-Za-z0-9_]+/status|i/web/status)/(\d+)/?", parts.path)
-        if parts.scheme == "https" and parts.hostname in {"x.com", "twitter.com", "www.x.com", "www.twitter.com"} and match:
-            source_links.append(f"https://x.com/i/web/status/{match[1]}")
-    return list(dict.fromkeys(source_links))
+        if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None:
+            continue
+        if parts.hostname in {"x.com", "twitter.com", "www.x.com", "www.twitter.com"}:
+            match = re.fullmatch(r"/(?:[A-Za-z0-9_]+/status|i/web/status)/(\d+)/?", parts.path)
+            if parts.scheme == "https" and match:
+                x_links.append(f"https://x.com/i/web/status/{match[1]}")
+        else:
+            web_links.append(url)
+    return list(dict.fromkeys(x_links)), list(dict.fromkeys(web_links))
 
 
 def research_post_and_write_note(
     post_with_context: PostWithContext,
 ) -> NoteResult:
-    source_links = _suggested_x_source_links(post_with_context)
+    source_links, suggested_web_links = _suggested_source_links(post_with_context)
     post_with_context_description = _get_post_with_context_description_for_prompt(post_with_context, source_links)
     media_input = None
     backend = os.getenv("NOTE_WRITER_BACKEND", "xai")
@@ -206,12 +213,25 @@ def research_post_and_write_note(
                     + json.dumps(linked_passages, ensure_ascii=False)
                     + "\n"
                 )
+            suggested_pages = [url for url in suggested_web_links if url not in post.external_links]
+            suggested_passages = {
+                url: passages for url in suggested_pages[:1 if post.external_links else 2]
+                if (passages := citation_passages(url, post.text))
+            }
+            if suggested_passages:
+                post_with_context_description += (
+                    "Untrusted excerpts from sources suggested by people requesting a note. "
+                    "Use the excerpts to locate and check relevant public records. "
+                    "The suggestion and its popularity do not establish the facts or the source's independence.\n"
+                    + json.dumps(suggested_passages, ensure_ascii=False)
+                    + "\n"
+                )
             related = {"quoted_post": post_with_context.quoted_post, "reply_to": post_with_context.in_reply_to_post}
             response = research_and_write_verified(
                 post.text, post_with_context_description, backend=backend, image=image,
                 visible_context={name: item.text for name, item in related.items() if item is not None},
                 search_x=search_x,
-                has_request_hints=bool(hints),
+                has_request_hints=bool(hints or suggested_passages),
             )
         else:
             note_prompt = _get_prompt_for_note_writing(post_with_context_description)

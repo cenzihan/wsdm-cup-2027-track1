@@ -169,7 +169,8 @@ def research_and_write_verified(post_text: str, context: str, *, backend: str,
         if has_request_hints and isinstance(result, _Research) and result.decision == _NO_NOTE and not searched_web:
             text, ticks, _ = get_grok_verified_json(
                 prompt + "\nBefore deciding, use Web Search to check any specific factual disagreement in the "
-                "request explanations that concerns the original post. Treat those explanations as search leads.",
+                "request explanations or suggested source excerpts that concerns the original post. "
+                "Treat those inputs as search leads.",
                 json_schema, search=True, image=image, require_web_search=True,
             )
             costs.append(ticks)
