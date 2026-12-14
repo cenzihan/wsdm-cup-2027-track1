@@ -33,7 +33,7 @@ class AstraRequestError(RuntimeError):
         super().__init__(self.category)
 
 
-def _request(url: str, payload: dict) -> dict:
+def _request(url: str, payload: dict, *, session: requests.Session) -> dict:
     api_key = os.environ.get("OPENAI_API_KEY")
     if not api_key:
         raise RuntimeError("OPENAI_API_KEY is required for the Astra writer.")
@@ -41,8 +41,8 @@ def _request(url: str, payload: dict) -> dict:
     stage = "count" if url == f"{_RESPONSE_URL}/input_tokens" else "generate"
     for attempt in range(2):
         try:
-            response = requests.post(url, json=payload, headers=headers,
-                                     timeout=(15, 180), allow_redirects=False)
+            response = session.post(url, json=payload, headers=headers,
+                                    timeout=(25, 180), allow_redirects=False)
         except (requests.Timeout, requests.ConnectionError) as exc:
             if not attempt and stage == "count":
                 continue
@@ -81,27 +81,29 @@ class AstraResearch:
         }
         if search:
             inputs["tools"] = [{"type": "web_search", "search_context_size": "low"}]
-        counted = _request(f"{_RESPONSE_URL}/input_tokens", inputs)
-        input_tokens = _token_count(counted.get("input_tokens"))
-        output_limit = 2200 if search else 850
-        estimate = input_tokens * _INPUT_TOKEN_TICKS + output_limit * _OUTPUT_TOKEN_TICKS
-        if search:
-            estimate += (_WEB_ESTIMATE_TOKENS * _INPUT_TOKEN_TICKS + _WEB_CALL_LIMIT * _WEB_CALL_TICKS)
-        if self.spent_ticks + estimate > ASTRA_ATTEMPT_RESERVE_TICKS:
-            raise RuntimeError("The remaining Astra allowance is too small for this research stage.")
+        # Keep the connection between counting and generation within one stage.
+        with requests.Session() as session:
+            counted = _request(f"{_RESPONSE_URL}/input_tokens", inputs, session=session)
+            input_tokens = _token_count(counted.get("input_tokens"))
+            output_limit = 2200 if search else 850
+            estimate = input_tokens * _INPUT_TOKEN_TICKS + output_limit * _OUTPUT_TOKEN_TICKS
+            if search:
+                estimate += (_WEB_ESTIMATE_TOKENS * _INPUT_TOKEN_TICKS + _WEB_CALL_LIMIT * _WEB_CALL_TICKS)
+            if self.spent_ticks + estimate > ASTRA_ATTEMPT_RESERVE_TICKS:
+                raise RuntimeError("The remaining Astra allowance is too small for this research stage.")
 
-        payload = inputs | {
-            "reasoning": {"effort": "medium" if search else "low"},
-            "max_output_tokens": output_limit,
-            "store": False,
-            "service_tier": "default",
-        }
-        if search:
-            payload.update(max_tool_calls=_WEB_CALL_LIMIT, parallel_tool_calls=False)
-            if require_web_search:
-                payload["tool_choice"] = "required"
-        self.spent_ticks += estimate
-        response = _request(_RESPONSE_URL, payload)
+            payload = inputs | {
+                "reasoning": {"effort": "medium" if search else "low"},
+                "max_output_tokens": output_limit,
+                "store": False,
+                "service_tier": "default",
+            }
+            if search:
+                payload.update(max_tool_calls=_WEB_CALL_LIMIT, parallel_tool_calls=False)
+                if require_web_search:
+                    payload["tool_choice"] = "required"
+            self.spent_ticks += estimate
+            response = _request(_RESPONSE_URL, payload, session=session)
         if not re.fullmatch(r"gpt-6\.3-astra(?:-\d{4}-\d{2}-\d{2})?", response.get("model") or ""):
             raise RuntimeError("OpenAI returned an unrecognized model for the Astra writer.")
         usage = response.get("usage") or {}

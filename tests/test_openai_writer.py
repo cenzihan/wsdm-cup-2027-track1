@@ -27,7 +27,7 @@ class AstraWriterTest(unittest.TestCase):
     def test_astra_uses_the_grant_organization_for_counting_and_generation(self):
         with (
             patch.dict("os.environ", {"OPENAI_API_KEY": "mock", "OPENAI_ORG_ID": "org-funded"}),
-            patch("note_writer.openai_responses.requests.post") as post,
+            patch("note_writer.openai_responses.requests.Session.post") as post,
         ):
             post.return_value.status_code = 200
             post.return_value.json.side_effect = [{"input_tokens": 200}, response({})]
@@ -40,7 +40,7 @@ class AstraWriterTest(unittest.TestCase):
     def test_astra_never_uses_a_default_organization(self):
         with (
             patch.dict("os.environ", {"OPENAI_API_KEY": "mock", "OPENAI_ORG_ID": ""}),
-            patch("note_writer.openai_responses.requests.post") as post,
+            patch("note_writer.openai_responses.requests.Session.post") as post,
             self.assertRaisesRegex(ValueError, "OPENAI_ORG_ID"),
         ):
             AstraResearch().run("Example", {}, search=True)
@@ -74,6 +74,9 @@ class AstraWriterTest(unittest.TestCase):
         self.assertIn(excerpt, result.revision_context)
         self.assertNotIn("revision_context", result.model_dump())
         self.assertGreater(result.model_cost_ticks, 0)
+        for count_call, completion in zip(api.call_args_list[::2], api.call_args_list[1::2], strict=True):
+            self.assertIs(count_call.kwargs["session"], completion.kwargs["session"])
+        self.assertIsNot(api.call_args_list[0].kwargs["session"], api.call_args_list[2].kwargs["session"])
         research_call, draft_call, review_call = [call.args[1] for call in api.call_args_list[1::2]]
         self.assertEqual(research_call["tools"], [{"type": "web_search", "search_context_size": "low"}])
         self.assertEqual(research_call["max_tool_calls"], 2)
@@ -119,12 +122,12 @@ class AstraWriterTest(unittest.TestCase):
         url = "https://api.openai.com/v1/responses"
         with (
             patch.dict("os.environ", {"OPENAI_API_KEY": "mock", "OPENAI_ORG_ID": "org-funded"}),
-            patch("note_writer.openai_responses.requests.post", side_effect=requests.Timeout("private text")) as post,
+            patch("note_writer.openai_responses.requests.Session.post", side_effect=requests.Timeout("private text")) as post,
         ):
             for endpoint, expected in ((url + "/input_tokens", 2), (url, 1)):
                 post.reset_mock()
-                with self.assertRaises(AstraRequestError) as error:
-                    _request(endpoint, {})
+                with self.assertRaises(AstraRequestError) as error, requests.Session() as session:
+                    _request(endpoint, {}, session=session)
                 self.assertNotIn("private", str(error.exception))
                 self.assertEqual(post.call_count, expected)
 
