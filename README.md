@@ -265,7 +265,9 @@ work interrupted by a restart, use a $0.55 estimate. The writer holds a $5 reser
 
 #### Run the scoring writer with Astra
 
-Set `NOTE_WRITER_BACKEND=openai-verified` and supply an OpenAI project key as `OPENAI_API_KEY`. The writer calls `gpt-6.3-astra` with web search for research and tools disabled for drafting and review. The same local citation checks, X pre-evaluation and duplicate prevention apply. Keep one scoring worker for the enrolled X account.
+Set `NOTE_WRITER_BACKEND=openai-verified` and supply an OpenAI project key as `OPENAI_API_KEY`. Pin `OPENAI_ORG_ID` to the organization that received the grant and record that same ID in the private grant file as `openai_organization`. Each request explicitly selects that organization. Verify the remaining promotional balance in [Credit grants](https://platform.openai.com/settings/organization/billing/credit-grants) before enabling scoring. The original award amount may have been used by other projects.
+
+The writer calls `gpt-6.3-astra` with web search for research and tools disabled for drafting and review. The same local citation checks, X pre-evaluation and duplicate prevention apply. Keep one scoring worker for the enrolled X account.
 
 On Windows, run the launcher with the existing xurl login and an OpenAI project key in the environment. The launcher also supports a locally encrypted credential at `%LOCALAPPDATA%\WSDM-Track1\astra-api-key.dpapi`.
 

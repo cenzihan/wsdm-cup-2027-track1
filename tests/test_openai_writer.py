@@ -16,6 +16,28 @@ def response(result: dict, *, searched: bool = False) -> dict:
 
 
 class AstraWriterTest(unittest.TestCase):
+    def test_astra_uses_the_grant_organization_for_counting_and_generation(self):
+        with (
+            patch.dict("os.environ", {"OPENAI_API_KEY": "mock", "OPENAI_ORG_ID": "org-funded"}),
+            patch("note_writer.openai_responses.requests.post") as post,
+        ):
+            post.return_value.status_code = 200
+            post.return_value.json.side_effect = [{"input_tokens": 200}, response({})]
+            AstraResearch().run("Example", {}, search=False)
+            self.assertEqual(post.call_count, 2)
+            for call in post.call_args_list:
+                self.assertEqual(call.kwargs["headers"]["OpenAI-Organization"], "org-funded")
+                self.assertFalse(call.kwargs["allow_redirects"])
+
+    def test_astra_never_uses_a_default_organization(self):
+        with (
+            patch.dict("os.environ", {"OPENAI_API_KEY": "mock", "OPENAI_ORG_ID": ""}),
+            patch("note_writer.openai_responses.requests.post") as post,
+            self.assertRaisesRegex(ValueError, "OPENAI_ORG_ID"),
+        ):
+            AstraResearch().run("Example", {}, search=True)
+        post.assert_not_called()
+
     def test_astra_research_checks_public_evidence_and_reviews_the_draft(self):
         claim = "The registration deadline is June 5."
         post = PostWithContext(post=Post(post_id="100", author_id="1", text=claim,

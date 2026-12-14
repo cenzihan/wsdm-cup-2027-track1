@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from note_writer.openai_responses import ASTRA_ATTEMPT_RESERVE_TICKS
+from note_writer.openai_responses import ASTRA_ATTEMPT_RESERVE_TICKS, astra_organization
 
 DAY_SECONDS = 86_400
 WEEKLY_TARGET = 35
@@ -70,6 +70,8 @@ class ScoringRun:
         attempt_reserve = ASTRA_ATTEMPT_RESERVE_TICKS if astra else _ESTIMATED_ATTEMPT_TICKS
         try:
             lease = json.loads(self.grants_file.read_text(encoding="utf-8"))
+            if astra and lease["openai_organization"] != astra_organization():
+                return "grant_organization_mismatch"
             verified_at = datetime.fromisoformat(lease["verified_at"])
             if verified_at.tzinfo is None:
                 return "grant_verification_unavailable"

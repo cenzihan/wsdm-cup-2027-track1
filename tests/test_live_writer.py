@@ -438,6 +438,7 @@ class LiveWriterTest(unittest.TestCase):
                     """)
             self.assertEqual(scoring.grant_hold(self.db, start + DAY_SECONDS * 2), "grant_batch_limit")
 
+    @patch.dict("os.environ", {"OPENAI_ORG_ID": "org-funded"})
     def test_astra_grants_are_separate_from_grok_usage(self):
         start = datetime(2026, 12, 12, tzinfo=UTC).timestamp()
         with TemporaryDirectory() as directory:
@@ -445,9 +446,11 @@ class LiveWriterTest(unittest.TestCase):
             lease = {"verified_at": datetime.fromtimestamp(start, UTC).isoformat(),
                      "scoring_grants_confirmed": True, "auto_top_up_off": True, "model_backend": "openai-verified",
                      "openai_gift_usd": 8, "x_gift_usd": 1000, "openai_prepaid_usd": 0, "x_prepaid_usd": 0,
-                     "openai_postpaid_limit_usd": 0}
+                     "openai_postpaid_limit_usd": 0, "openai_organization": "org-funded"}
             path.write_text(json.dumps(lease), encoding="utf-8")
             scoring = ScoringRun(start, path, model_backend="openai-verified")
+            with patch.dict("os.environ", {"OPENAI_ORG_ID": "org-other"}):
+                self.assertEqual(scoring.grant_hold(self.db, start + 1), "grant_organization_mismatch")
             with self.db:
                 self.db.execute("""
                     INSERT INTO posts (post_id, phase, research_started, model_cost_ticks, model_backend)

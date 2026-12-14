@@ -18,11 +18,19 @@ _WEB_CALL_LIMIT = 2
 _WEB_ESTIMATE_TOKENS = 12_000
 
 
+def astra_organization() -> str:
+    org = os.getenv("OPENAI_ORG_ID", "").strip()
+    if not re.fullmatch(r"org-[A-Za-z0-9_-]+", org):
+        raise ValueError("Set OPENAI_ORG_ID to the organization that received the API grant.")
+    return org
+
+
 def _request(url: str, payload: dict) -> dict:
     api_key = os.environ.get("OPENAI_API_KEY")
     if not api_key:
         raise RuntimeError("OPENAI_API_KEY is required for the Astra writer.")
-    response = requests.post(url, json=payload, headers={"Authorization": f"Bearer {api_key}"},
+    headers = {"Authorization": f"Bearer {api_key}", "OpenAI-Organization": astra_organization()}
+    response = requests.post(url, json=payload, headers=headers,
                              timeout=(10, 180), allow_redirects=False)
     if response.status_code != 200:
         raise RuntimeError(f"OpenAI API returned HTTP {response.status_code}.")
