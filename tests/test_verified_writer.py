@@ -25,7 +25,9 @@ class VerifiedGrokWriterTest(unittest.TestCase):
 
     def test_verified_direct_backend_searches_then_drafts_without_tools(self):
         self.post.note_request_suggestions = [{"suggestion": "Look for the registrar's updated calendar."}]
-        self.post.post.external_links = ["https://example.net/announcement"]
+        linked_url = "https://example.net/announcement"
+        linked_excerpt = "The announcement linked by the post refers to a preliminary June deadline."
+        self.post.post.external_links = [linked_url]
         responses = [
             {"output_text": json.dumps(self.research), "usage": {"cost_in_usd_ticks": 80_000_000}},
             {"output_text": json.dumps(self.draft), "usage": {"cost_in_usd_ticks": 20_000_000}},
@@ -33,11 +35,13 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         with (
             patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified", "WSDM_GROK_MODEL": "grok-4.3"}),
             patch("note_writer.llm_util._make_request", side_effect=responses) as http,
+            patch("note_writer.write_note.citation_passages", return_value=[linked_excerpt]) as linked_page,
             patch("note_writer.verified_writer.verify_quotation", return_value=self.url) as verify,
             patch("note_writer.verified_writer.returns_http_200", return_value=True),
         ):
             result = research_post_and_write_note(self.post)
         verify.assert_called_once_with(self.url, self.excerpt, rejections={})
+        linked_page.assert_called_once_with(linked_url, self.post.post.text)
         self.assertEqual(http.call_count, 2)
         search, draft = [call.args[0] for call in http.call_args_list]
         self.assertEqual(search["tools"], [{"type": "web_search"}])
@@ -47,9 +51,11 @@ class VerifiedGrokWriterTest(unittest.TestCase):
             self.assertFalse(request["store"])
         self.assertNotIn("tools", draft)
         self.assertIn("registrar's updated calendar", search["input"][0]["content"][0]["text"])
-        self.assertIn("https://example.net/announcement", search["input"][0]["content"][0]["text"])
+        self.assertIn(linked_url, search["input"][0]["content"][0]["text"])
+        self.assertIn(linked_excerpt, search["input"][0]["content"][0]["text"])
         self.assertNotIn("registrar's updated calendar", draft["input"][0]["content"][0]["text"])
-        self.assertNotIn("https://example.net/announcement", draft["input"][0]["content"][0]["text"])
+        self.assertNotIn(linked_url, draft["input"][0]["content"][0]["text"])
+        self.assertNotIn(linked_excerpt, draft["input"][0]["content"][0]["text"])
         self.assertEqual(result.note.note_text, f"{self.draft['note_text']}\n{self.url}")
         self.assertEqual(result.model_cost_ticks, 100_000_000)
 

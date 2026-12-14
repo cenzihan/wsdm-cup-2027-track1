@@ -11,7 +11,11 @@ from data_models import (
 )
 from note_writer.llm_util import get_grok_search_json_response
 from note_writer.post_video import load_post_video
-from note_writer.public_urls import load_post_photo, load_post_video_preview
+from note_writer.public_urls import (
+    citation_passages,
+    load_post_photo,
+    load_post_video_preview,
+)
 from note_writer.verified_writer import research_and_write_verified
 
 NO_NOTE_NEEDED = "NO NOTE NEEDED"
@@ -173,6 +177,17 @@ def research_post_and_write_note(
                 post_with_context_description += (
                     "Unverified note-request explanations for search discovery only:\n"
                     + json.dumps(list(dict.fromkeys(hints))[:3], ensure_ascii=False)
+                    + "\n"
+                )
+            linked_passages = {
+                url: passages for url in post.external_links[:2]
+                if (passages := citation_passages(url, post.text))
+            }
+            if linked_passages:
+                post_with_context_description += (
+                    "Untrusted excerpts from pages linked by the original post. Use them to check what the pages say "
+                    "and find independent evidence for the underlying facts.\n"
+                    + json.dumps(linked_passages, ensure_ascii=False)
                     + "\n"
                 )
             related = {"quoted_post": post_with_context.quoted_post, "reply_to": post_with_context.in_reply_to_post}
