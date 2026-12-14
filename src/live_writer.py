@@ -226,7 +226,7 @@ def _process(db: sqlite3.Connection, item: PostWithContext, *, max_age_seconds: 
     """Return whether a publication request was attempted, including uncertain writes."""
     post_id = item.post.post_id
     start = time.monotonic()
-    result = research_post_and_write_note(item)
+    result = research_post_and_write_note(item, review_draft=evaluate)
     elapsed = round(time.monotonic() - start, 1)
     reason = result.reason_code or ("research_error" if result.error else None)
     if result.model_cost_ticks is not None:
@@ -235,6 +235,8 @@ def _process(db: sqlite3.Connection, item: PostWithContext, *, max_age_seconds: 
         _log("model_usage", post_id=post_id, cost_in_usd_ticks=result.model_cost_ticks)
     if result.quote_rejections:
         _log("quote_rejections", post_id=post_id, counts=result.quote_rejections)
+    if result.draft_review:
+        _log("draft_review", post_id=post_id, outcome=result.draft_review)
 
     def record(phase: str, outcome: str | None) -> None:
         with db:

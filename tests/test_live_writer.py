@@ -261,13 +261,16 @@ class LiveWriterTest(unittest.TestCase):
 
     def test_scoring_records_a_nonpositive_evaluation_without_publishing(self):
         self.assertTrue(live_writer._reserve(self.db, "100", 8, None))
+        post = candidate()
         result = NoteResult(note=ProposedMisleadingNote(post_id="100", note_text="Verified draft", misleading_tags=[]))
         with (
-            patch("live_writer.research_post_and_write_note", return_value=result),
+            patch("live_writer.research_post_and_write_note", return_value=result) as writer,
             patch("live_writer.run_xurl", return_value={"data": {"claim_opinion_score": -0.1}}) as score,
             patch("live_writer.submit_note") as submit,
         ):
-            self.assertFalse(live_writer._process(self.db, candidate(), evaluate=True))
+            self.assertFalse(live_writer._process(self.db, post, evaluate=True))
+        writer.assert_called_once_with(post, review_draft=True)
+        score.assert_called_once()
         self.assertEqual(score.call_args.args[0][:4], ["xurl", "-X", "POST", "/2/notes/evaluate"])
         submit.assert_not_called()
         self.assertEqual(self.db.execute("SELECT phase, outcome, claim_opinion_score FROM posts").fetchone(),

@@ -142,6 +142,8 @@ def _suggested_source_links(post_with_context: PostWithContext) -> tuple[list[st
 
 def research_post_and_write_note(
     post_with_context: PostWithContext,
+    *,
+    review_draft: bool = False,
 ) -> NoteResult:
     source_links, suggested_web_links = _suggested_source_links(post_with_context)
     post_with_context_description = _get_post_with_context_description_for_prompt(post_with_context, source_links)
@@ -232,6 +234,7 @@ def research_post_and_write_note(
                 visible_context={name: item.text for name, item in related.items() if item is not None},
                 search_x=search_x,
                 has_request_hints=bool(hints or suggested_passages),
+                review_draft=review_draft,
             )
         else:
             note_prompt = _get_prompt_for_note_writing(post_with_context_description)
@@ -246,6 +249,7 @@ def research_post_and_write_note(
                           context_description=post_with_context_description,
                           reason_code=response.get("reason"), media_input=media_input,
                           model_cost_ticks=response.get("model_cost_ticks"),
+                          draft_review=response.get("draft_review"),
                           quote_rejections=response.get("quote_rejections", {}))
 
     if not response["misleading_tags"]:
@@ -262,5 +266,6 @@ def research_post_and_write_note(
         evidence_count=response.get("evidence_count", 0),
         media_input=media_input,
         model_cost_ticks=response.get("model_cost_ticks"),
+        draft_review=response.get("draft_review"),
         quote_rejections=response.get("quote_rejections", {}),
     )

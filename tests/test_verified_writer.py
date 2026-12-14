@@ -72,6 +72,38 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         self.assertEqual(result.note.note_text, f"{self.draft['note_text']}\n{self.url}")
         self.assertEqual(result.model_cost_ticks, 100_000_000)
 
+    def test_scoring_review_uses_checked_evidence_and_preserves_citations(self):
+        revised = "The registrar lists July 5 at 11:59 p.m. local time as the registration deadline."
+        checked = (json.dumps(self.research), 80_000_000, True)
+        drafted = (json.dumps(self.draft), 20_000_000, False)
+        options = [
+            ("revised", (json.dumps(self.draft | {"note_text": revised}), 10_000_000, False),
+             f"{revised}\n{self.url}", 110_000_000, None),
+            ("skipped", ('{"verdict":"NOT ENOUGH EVIDENCE","note_text":""}', 10_000_000, False),
+             None, 110_000_000, "draft_review_insufficient_evidence"),
+            ("unavailable", OSError("Review connection interrupted"),
+             f"{self.draft['note_text']}\n{self.url}", None, None),
+        ]
+        for review_status, review, note_text, cost, reason in options:
+            with (
+                self.subTest(review_status=review_status),
+                patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
+                patch("note_writer.verified_writer.get_grok_verified_json",
+                      side_effect=[checked, drafted, review]) as grok,
+                patch("note_writer.verified_writer.verify_quotation", return_value=self.url),
+                patch("note_writer.verified_writer.returns_http_200", return_value=True),
+            ):
+                result = research_post_and_write_note(self.post, review_draft=True)
+                self.assertEqual(grok.call_count, 3)
+                review_call = grok.call_args_list[-1]
+                self.assertFalse(review_call.kwargs["search"])
+                self.assertIn(self.excerpt, review_call.args[0])
+                self.assertIn(self.draft["note_text"], review_call.args[0])
+                self.assertEqual(result.draft_review, review_status)
+                self.assertEqual(result.note.note_text if result.note else None, note_text)
+                self.assertEqual(result.model_cost_ticks, cost)
+                self.assertEqual(result.reason_code, reason)
+
     def test_japanese_passage_can_be_found_without_matching_the_whole_sentence(self):
         first = "市の広報によると、市立図書館は移転先で"
         second = "来月の火曜日から通常どおり開館する予定です。"

@@ -78,4 +78,5 @@ class NoteResult(BaseModel):
     evidence_count: int = 0
     media_input: str | None = None
     model_cost_ticks: int | None = None
+    draft_review: str | None = None
     quote_rejections: dict[str, int] = Field(default_factory=dict)
