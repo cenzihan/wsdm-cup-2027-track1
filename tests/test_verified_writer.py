@@ -150,7 +150,7 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         self.assertIsNone(result.note)
         self.assertEqual(result.reason_code, "no_verified_source")
 
-    def test_x_video_search_is_used_only_when_the_local_attachment_cannot_be_read(self):
+    def test_first_search_uses_x_video_when_the_local_attachment_cannot_be_read(self):
         self.post.post.media = [Media(media_type="video", media_key="video-key")]
         abstention = {"decision": "NOT ENOUGH EVIDENCE", "claim": "", "misleading_tag": None, "sources": []}
         for image in (None, ("image/jpeg", b"contact-sheet")):
@@ -167,6 +167,31 @@ class VerifiedGrokWriterTest(unittest.TestCase):
             self.assertEqual(http.call_args.args[0]["tools"], tools)
             self.assertEqual(http.call_count, 1)
             self.assertIsNone(result.note)
+
+    def test_anchored_video_claim_uses_x_media_only_to_find_followup_sources(self):
+        self.post.post.media = [Media(media_type="video", media_key="video-key")]
+        unresolved = self.research | {"decision": "NOT ENOUGH EVIDENCE", "sources": []}
+        responses = [
+            {"output_text": json.dumps(unresolved)},
+            {"output_text": json.dumps({"sources": [dict(self.research["sources"][0], passage_number=None)]})},
+            {"output_text": json.dumps(self.draft)},
+        ]
+        with (
+            patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
+            patch("note_writer.write_note.load_post_video", return_value=("image/jpeg", b"contact-sheet")),
+            patch("note_writer.llm_util._make_request", side_effect=responses) as http,
+            patch("note_writer.verified_writer.verify_quotation", return_value=self.url) as verify,
+            patch("note_writer.verified_writer.returns_http_200", return_value=True),
+        ):
+            result = research_post_and_write_note(self.post)
+        first, followup, draft = [call.args[0] for call in http.call_args_list]
+        self.assertEqual(first["tools"], [{"type": "web_search"}])
+        self.assertEqual(followup["tools"], [{"type": "web_search"},
+                                           {"type": "x_search", "enable_video_understanding": True}])
+        self.assertIn("clip on X Post 100", followup["input"][0]["content"][0]["text"])
+        self.assertNotIn("tools", draft)
+        verify.assert_called_once_with(self.url, self.excerpt, rejections={})
+        self.assertEqual(result.note.note_text, f"{self.draft['note_text']}\n{self.url}")
 
     def test_video_preview_is_sent_to_research_when_local_frames_are_unavailable(self):
         url = "https://pbs.twimg.com/amplify_video_thumb/123/img/preview.jpg"

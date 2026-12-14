@@ -173,6 +173,7 @@ def research_post_and_write_note(
         if backend in ("cursor", "xai-verified"):
             post = post_with_context.post
             image = None
+            followup_video_id = None
             search_x = "links" if source_links else None
             media_post = post
             media_role = "original"
@@ -197,6 +198,8 @@ def research_post_and_write_note(
                             media_input = "video_preview"
                 if media_input == "video_frames":
                     post_with_context_description += "The supplied image is a contact sheet of sampled frames, with no audio.\n"
+                    if backend == "xai-verified" and media.media_type == "video" and media_post.post_id.isdecimal():
+                        followup_video_id = media_post.post_id
                 if media_input in {"video_preview", "video_unavailable"}:
                     if media.media_type == "video" and media_role == "original":
                         search_x = "video"
@@ -247,6 +250,7 @@ def research_post_and_write_note(
                 post.text, post_with_context_description, backend=backend, image=image,
                 visible_context={name: item.text for name, item in related.items() if item is not None},
                 search_x=search_x,
+                followup_video_id=followup_video_id,
                 has_request_hints=bool(hints or suggested_passages),
                 review_draft=review_draft,
             )
