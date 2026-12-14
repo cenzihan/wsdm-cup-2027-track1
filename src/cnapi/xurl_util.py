@@ -19,11 +19,16 @@ def interrupted_read_reason(error: subprocess.CalledProcessError) -> str | None:
 
 def run_xurl(cmd: list[str], verbose_if_failed: bool = False, *, retry_read: bool = False) -> dict[str, Any]:
     """Run xurl and optionally retry a read once after a connection error."""
+    options = []
+    app = os.getenv("WSDM_X_APP")
+    if app:
+        options.extend(("--app", app))
     auth = os.getenv("WSDM_X_AUTH")
     if auth:
         if auth not in {"oauth1", "oauth2"}:
             raise ValueError("WSDM_X_AUTH must be oauth1 or oauth2.")
-        cmd = [cmd[0], "--auth", auth, *cmd[1:]]
+        options.extend(("--auth", auth))
+    cmd = [cmd[0], *options, *cmd[1:]]
     while True:
         try:
             completed = subprocess.run(cmd, check=True, encoding="utf-8", capture_output=True, timeout=45)
