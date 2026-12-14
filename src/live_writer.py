@@ -65,7 +65,7 @@ def _read_written_notes() -> list[dict]:
     notes = []
     seen_tokens = set()
     while True:
-        response = run_xurl(["xurl", f"/2/notes/search/notes_written?{urlencode(params)}"])
+        response = run_xurl(["xurl", f"/2/notes/search/notes_written?{urlencode(params)}"], retry_tls_read=True)
         data = response.get("data")
         meta = response.get("meta") or {}
         if response.get("errors") or (not isinstance(data, list) and meta.get("result_count") != 0):
@@ -81,7 +81,7 @@ def _read_written_notes() -> list[dict]:
 
 
 def _remaining_write_quota() -> int:
-    response = run_xurl(["xurl", "/2/notes/quota"])
+    response = run_xurl(["xurl", "/2/notes/quota"], retry_tls_read=True)
     data = response.get("data") or {}
     can_write = data.get("can_write_notes")
     remaining = data.get("remaining_quota")

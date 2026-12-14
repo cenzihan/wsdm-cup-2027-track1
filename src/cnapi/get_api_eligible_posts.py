@@ -1,5 +1,4 @@
 import logging
-import subprocess
 from datetime import datetime
 from typing import Dict, List
 from urllib.parse import urlencode, urlsplit
@@ -37,14 +36,7 @@ def _fetch_posts_eligible_for_notes(
         "xurl",
         path,
     ]
-    try:
-        return run_xurl(cmd)
-    except subprocess.CalledProcessError as error:
-        message = (error.stderr or "").casefold()
-        if "tls" not in message or "timeout" not in message:
-            raise
-        _LOGGER.warning("Retrying the eligible-post feed after a TLS timeout")
-        return run_xurl(cmd)
+    return run_xurl(cmd, retry_tls_read=True)
 
 
 def _external_links(item: dict) -> list[str]:

@@ -13,6 +13,7 @@ from cnapi.get_api_eligible_posts import (
     _parse_posts_eligible_response,
     get_posts_eligible_for_notes,
 )
+from cnapi.xurl_util import run_xurl
 from data_models import Media, NoteResult, Post, PostWithContext, ProposedMisleadingNote
 from scoring import DAY_SECONDS, ScoringRun
 
@@ -379,7 +380,8 @@ class LiveWriterTest(unittest.TestCase):
     def test_feed_retries_one_tls_timeout_on_the_same_page(self):
         failure = subprocess.CalledProcessError(1, ["xurl"], stderr="net/http: TLS handshake timeout")
         response = {"data": [], "meta": {"result_count": 0}}
-        with patch("cnapi.get_api_eligible_posts.run_xurl", side_effect=[failure, response]) as xurl:
+        success = subprocess.CompletedProcess(["xurl"], 0, stdout=json.dumps(response))
+        with patch("cnapi.xurl_util.subprocess.run", side_effect=[failure, success]) as xurl:
             self.assertEqual(_fetch_posts_eligible_for_notes(100, False, "next"), response)
         self.assertEqual(xurl.call_count, 2)
         self.assertEqual(xurl.call_args_list[0], xurl.call_args_list[1])
@@ -387,10 +389,24 @@ class LiveWriterTest(unittest.TestCase):
     def test_feed_leaves_other_x_failures_to_the_poll_loop(self):
         failure = subprocess.CalledProcessError(1, ["xurl"], stderr="429 Too Many Requests")
         with (
-            patch("cnapi.get_api_eligible_posts.run_xurl", side_effect=failure) as xurl,
+            patch("cnapi.xurl_util.subprocess.run", side_effect=failure) as xurl,
             self.assertRaises(subprocess.CalledProcessError),
         ):
             _fetch_posts_eligible_for_notes(100, False)
+        xurl.assert_called_once()
+
+    def test_write_quota_reads_retry_but_note_submissions_do_not(self):
+        failure = subprocess.CalledProcessError(1, ["xurl"], stderr="net/http: TLS handshake timeout")
+        response = {"data": {"can_write_notes": True, "remaining_quota": 10}}
+        success = subprocess.CompletedProcess(["xurl"], 0, stdout=json.dumps(response))
+        with patch("cnapi.xurl_util.subprocess.run", side_effect=[failure, success]) as xurl:
+            self.assertEqual(live_writer._remaining_write_quota(), 10)
+        self.assertEqual(xurl.call_count, 2)
+        with (
+            patch("cnapi.xurl_util.subprocess.run", side_effect=failure) as xurl,
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
+            run_xurl(["xurl", "-X", "POST", "/2/notes", "-d", "{}"])
         xurl.assert_called_once()
 
     def test_feed_exposes_expanded_links_without_changing_the_full_post_text(self):
