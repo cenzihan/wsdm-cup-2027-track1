@@ -280,6 +280,7 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         self.assertIsNone(result.note)
 
     def test_inconclusive_anchored_claim_gets_one_focused_search(self):
+        self.post.post.text = "University summer school. " + self.post.post.text
         inconclusive = dict(self.research, decision="NOT ENOUGH EVIDENCE", sources=[])
         responses = [
             (json.dumps(inconclusive), 80_000_000, True),
@@ -296,6 +297,8 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         verify.assert_called_once_with(self.url, self.excerpt, rejections={})
         self.assertEqual([call.kwargs["search"] for call in grok.call_args_list], [True, True, False])
         self.assertIn(self.post.post.text, grok.call_args_list[1].args[0])
+        for call in grok.call_args_list:
+            self.assertIn(self.post.post.created_at.isoformat(), call.args[0])
         self.assertEqual(result.note.note_text, f"{self.draft['note_text']}\n{self.url}")
         self.assertEqual(result.model_cost_ticks, 140_000_000)
 

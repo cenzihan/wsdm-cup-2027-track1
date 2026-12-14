@@ -91,6 +91,7 @@ Post:
 
 def _get_post_with_context_description_for_prompt(post_with_context: PostWithContext, source_links: list[str]) -> str:
     description = f"""Post ID: {post_with_context.post.post_id}
+Published at: {post_with_context.post.created_at.isoformat()}
 Post text:
 ```
 {post_with_context.post.text}
@@ -249,7 +250,8 @@ def research_post_and_write_note(
             related = {"quoted_post": post_with_context.quoted_post, "reply_to": post_with_context.in_reply_to_post}
             response = research_and_write_verified(
                 post.text, post_with_context_description, backend=backend, image=image,
-                visible_context={name: item.text for name, item in related.items() if item is not None},
+                visible_context={"published_at": post.created_at.isoformat(),
+                                 **{name: item.text for name, item in related.items() if item is not None}},
                 search_x=search_x,
                 followup_video_id=followup_video_id,
                 has_request_hints=bool(hints or suggested_passages),

@@ -104,7 +104,15 @@ class ScoringRun:
                 WHERE previous_model_backend='openai-verified' AND previous_research_started BETWEEN :since AND :now
             )
             """, {"since": now - DAY_SECONDS, "now": now, "reserve": ASTRA_ATTEMPT_RESERVE_TICKS}).fetchone()
+        # Count the last outcome per post separately from billable attempts.
+        skipped = dict(db.execute("""
+            SELECT COALESCE(outcome, 'unknown'), COUNT(*) FROM posts
+            WHERE model_backend='openai-verified' AND phase='skipped'
+              AND research_started BETWEEN ? AND ?
+            GROUP BY COALESCE(outcome, 'unknown')
+            """, (max(self.starts_at, now - DAY_SECONDS), now)))
         return {
+            "astra_skipped_posts_24h": skipped,
             "week": index + 1 if index is not None else None, "weeks": weeks,
             "weekly_target": WEEKLY_TARGET, "weeks_at_target": at_target,
             "weeks_needed": max(0, _REQUIRED_WEEKS - at_target),

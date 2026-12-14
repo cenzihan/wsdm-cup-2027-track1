@@ -242,7 +242,7 @@ The periodic progress record also shows remaining submissions, achievable volume
 
 During scoring, the writer checks X's remaining publication quota before researching a batch.
 Publication requires verified evidence and a positive draft evaluation score returned by X.
-Missing scores block publication. A reviewed Astra draft with a nonpositive score may be rewritten once using only its original verified evidence, keeping the same citations. It must pass an independent review and a new positive X evaluation before submission. Every invocation shares the post's original cost allowance. Keep both checks in place when the weekly
+Scoring requires verified evidence, a completed draft review and a positive X score. An interrupted or unusable review blocks publication. The progress log groups the latest Astra skip reason per post over 24 hours and counts research attempts separately, including retries. A reviewed Astra draft with a nonpositive score may be rewritten once using only its original verified evidence, keeping the same citations. It must pass an independent review and a new positive X evaluation before submission. Every invocation shares the post's original cost allowance. Keep both checks in place when the weekly
 submission target is behind. See the [competition tips](https://noteagents.org/tips.html).
 
 Before enabling research, verify new scoring credits in both billing dashboards, no purchased

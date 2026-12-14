@@ -279,12 +279,17 @@ def _process(db: sqlite3.Connection, item: PostWithContext, *, max_age_seconds: 
              research_seconds=elapsed, media_input=result.media_input)
         return False
     if evaluate:
+        # Review failures can leave the original draft available for diagnostics only.
+        if result.draft_review not in ("kept", "revised") or result.evidence_count < 1:
+            reason = "missing_verified_evidence" if result.evidence_count < 1 else "draft_review_incomplete"
+            record("skipped", reason)
+            _log("skipped", post_id=post_id, reason=reason)
+            return False
         score = _claim_opinion_score(result.note)
         if score is None:
             record("skipped", "claim_opinion_unavailable")
             return False
-        if (score <= 0 and result.revision_context and result.model_cost_ticks is not None
-                and result.draft_review in ("kept", "revised") and result.evidence_count):
+        if score <= 0 and result.revision_context and result.model_cost_ticks is not None:
             # Reserve the full attempt until the additional usage has been reconciled.
             with db:
                 db.execute("UPDATE posts SET model_cost_ticks=NULL WHERE post_id=?", (post_id,))

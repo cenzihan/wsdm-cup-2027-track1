@@ -67,6 +67,9 @@ class ScoringPaceTest(unittest.TestCase):
         self.assertEqual(pace["astra_attempts_24h"], 3)
         self.assertEqual(pace["astra_unreported_24h"], 1)
         self.assertEqual(pace["astra_estimated_usd_24h"], 2.25)
+        self.assertEqual(pace["astra_skipped_posts_24h"], {"unknown": 1})
+        self.db.execute("UPDATE posts SET outcome='no_verified_source' WHERE post_id='retry'")
+        self.assertEqual(self.run_config.pace(self.db, now)["astra_skipped_posts_24h"], {"no_verified_source": 1})
 
     def test_no_current_week_outside_scoring(self):
         for now in (self.start - 1, self.run_config.ends_at):

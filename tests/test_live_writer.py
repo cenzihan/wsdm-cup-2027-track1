@@ -394,10 +394,29 @@ class LiveWriterTest(unittest.TestCase):
             live_writer._poll(self.db, 100, 8, None, rolling=True, scoring=scoring, report_status=False)
             process.assert_not_called()
 
+    def test_scoring_stops_before_evaluation_when_review_or_evidence_is_missing(self):
+        for i, (status, count) in enumerate(((None, 1), ("unavailable", 1), ("unusable_revision", 1), ("kept", 0))):
+            key = str(100 + i)
+            self.assertTrue(live_writer._reserve(self.db, key, 8, None))
+            result = NoteResult(note=ProposedMisleadingNote(post_id=key, note_text="Draft", misleading_tags=[]),
+                                draft_review=status, evidence_count=count)
+            with (
+                self.subTest(status=status),
+                patch("live_writer.research_post_and_write_note", return_value=result),
+                patch("live_writer._claim_opinion_score") as score,
+                patch("live_writer.submit_note") as publish,
+            ):
+                self.assertFalse(live_writer._process(self.db, candidate(key), evaluate=True))
+                score.assert_not_called()
+                publish.assert_not_called()
+                row = self.db.execute("SELECT phase, outcome FROM posts WHERE post_id=?", (key,)).fetchone()
+                self.assertEqual(row, ("skipped", "draft_review_incomplete" if count else "missing_verified_evidence"))
+
     def test_scoring_records_a_nonpositive_evaluation_without_publishing(self):
         self.assertTrue(live_writer._reserve(self.db, "100", 8, None))
         post = candidate()
-        result = NoteResult(note=ProposedMisleadingNote(post_id="100", note_text="Verified draft", misleading_tags=[]))
+        result = NoteResult(note=ProposedMisleadingNote(post_id="100", note_text="Verified draft", misleading_tags=[]),
+                            draft_review="kept", evidence_count=1)
         with (
             patch("live_writer.research_post_and_write_note", return_value=result) as writer,
             patch("live_writer.run_xurl", return_value={"data": {"claim_opinion_score": -0.1}}) as score,
@@ -439,7 +458,8 @@ class LiveWriterTest(unittest.TestCase):
 
     def test_scoring_requires_a_returned_evaluation_before_publishing(self):
         self.assertTrue(live_writer._reserve(self.db, "100", 8, None))
-        result = NoteResult(note=ProposedMisleadingNote(post_id="100", note_text="Verified draft", misleading_tags=[]))
+        result = NoteResult(note=ProposedMisleadingNote(post_id="100", note_text="Verified draft", misleading_tags=[]),
+                            draft_review="kept", evidence_count=1)
         with (
             patch("live_writer.research_post_and_write_note", return_value=result),
             patch("live_writer.run_xurl", return_value={"data": {}}),
