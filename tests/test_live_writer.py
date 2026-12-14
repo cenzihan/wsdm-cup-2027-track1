@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import live_writer
 from cnapi.get_api_eligible_posts import (
+    _fetch_posts_eligible_for_notes,
     _parse_posts_eligible_response,
     get_posts_eligible_for_notes,
 )
@@ -374,6 +375,23 @@ class LiveWriterTest(unittest.TestCase):
         with patch("live_writer.run_xurl", side_effect=pages) as requests:
             self.assertEqual([note["id"] for note in live_writer._read_written_notes()], ["5", "4"])
         self.assertIn("pagination_token=a%2Bb", requests.call_args.args[0][-1])
+
+    def test_feed_retries_one_tls_timeout_on_the_same_page(self):
+        failure = subprocess.CalledProcessError(1, ["xurl"], stderr="net/http: TLS handshake timeout")
+        response = {"data": [], "meta": {"result_count": 0}}
+        with patch("cnapi.get_api_eligible_posts.run_xurl", side_effect=[failure, response]) as xurl:
+            self.assertEqual(_fetch_posts_eligible_for_notes(100, False, "next"), response)
+        self.assertEqual(xurl.call_count, 2)
+        self.assertEqual(xurl.call_args_list[0], xurl.call_args_list[1])
+
+    def test_feed_leaves_other_x_failures_to_the_poll_loop(self):
+        failure = subprocess.CalledProcessError(1, ["xurl"], stderr="429 Too Many Requests")
+        with (
+            patch("cnapi.get_api_eligible_posts.run_xurl", side_effect=failure) as xurl,
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
+            _fetch_posts_eligible_for_notes(100, False)
+        xurl.assert_called_once()
 
     def test_feed_exposes_expanded_links_without_changing_the_full_post_text(self):
         post = {"id": "100", "author_id": "1", "created_at": "2026-12-12T04:00:00Z", "text": "See https://t.co/abc",
