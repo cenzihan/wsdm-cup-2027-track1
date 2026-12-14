@@ -18,6 +18,18 @@ class CitationRetrievalTests(unittest.TestCase):
                 self.assertEqual(urls.verify_quotation(self.url, passage), self.url)
             return passages
 
+    def test_only_transient_reads_are_retried_once(self):
+        text = "The official registration deadline is July 5."
+        with patch.object(urls, "_get", side_effect=[TimeoutError(), (200, None, text)]) as read:
+            self.assertEqual(urls.verify_quotation(self.url, text), self.url)
+            self.assertEqual(read.call_count, 2)
+        for status in (403, 404, 429):
+            rejected = {}
+            with patch.object(urls, "_get", return_value=(status, None, "")) as read:
+                self.assertIsNone(urls.verify_quotation(self.url, text, rejections=rejected))
+                read.assert_called_once()
+                self.assertEqual(rejected[self.url], f"http_{status}")
+
     def test_implicit_head_end_and_inline_entities(self):
         html = """<head><title>Archive</title><body>
             <script>Library hours are available on weekends.</script>

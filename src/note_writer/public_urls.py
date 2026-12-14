@@ -117,6 +117,7 @@ def _url_connection(url: str) -> tuple[str, int, tuple[str, ...], str]:
 def _get(url: str, *, read_text: bool) -> tuple[int, str | None, str]:
     host, port, addresses, path = _url_connection(url)
     # Connect to a verified IP to avoid DNS changing between validation and access.
+    last_error = OSError("Public URL did not respond")
     for ip in addresses[:2]:
         try:
             with socket.create_connection((ip, port), timeout=5) as connection:
@@ -138,20 +139,33 @@ def _get(url: str, *, read_text: bool) -> tuple[int, str | None, str]:
                         return response.status, response.getheader("Location"), content
                 finally:
                     client.close()
-        except OSError:
-            continue
-    raise OSError("Public URL did not respond")
+        except OSError as error:
+            last_error = error
+    raise last_error
 
 
-def _resolve_page(url: str, *, read_text: bool) -> tuple[str, str] | None:
+def _resolve_page(url: str, *, read_text: bool, failure: list[str] | None = None) -> tuple[str, str] | None:
+    reason = "redirect_limit"
+    retried = False
     try:
         for _ in range(5):
-            status, location, content = _get(url, read_text=read_text)
+            try:
+                status, location, content = _get(url, read_text=read_text)
+            except (TimeoutError, ConnectionResetError, http.client.RemoteDisconnected):
+                if retried:
+                    raise
+                retried = True
+                status, location, content = _get(url, read_text=read_text)
+            if status == 200:
+                return url, content
             if status not in _REDIRECTS or not location:
-                return (url, content) if status == 200 else None
+                reason = f"http_{status}"
+                break
             url = urljoin(url, location)
     except (OSError, ValueError, LookupError, http.client.HTTPException):
-        return None
+        reason = "page_unreachable"
+    if failure is not None:
+        failure.append(reason)
     return None
 
 
@@ -165,9 +179,10 @@ def verify_quotation(url: str, excerpt: str, *, rejections: dict[str, str] | Non
     if not 30 <= len(quote) <= 450:
         reason = "invalid_quote_length"
     else:
-        page = _resolve_page(url, read_text=True)
+        failure: list[str] = []
+        page = _resolve_page(url, read_text=True, failure=failure)
         if page is None:
-            reason = "page_unreachable"
+            reason = failure[0] if failure else "page_unreachable"
         else:
             final_url, content = page
             readable = comparable_text(content)

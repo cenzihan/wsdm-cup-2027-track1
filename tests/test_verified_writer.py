@@ -212,6 +212,27 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         self.assertEqual(result.media_input, "video_preview")
         self.assertIsNone(result.note)
 
+    def test_unconfirmed_single_report_gets_one_primary_record_search(self):
+        primary = dict(self.research["sources"][0], passage_number=None)
+        report = dict(primary, kind="independent_reporting", publisher="Local News",
+                      url="https://example.net/news", basis="Interviewed the registrar")
+        del report["passage_number"]
+        research = dict(self.research, sources=[report])
+        for source, expected in [(primary, True), (dict(report, passage_number=None), False)]:
+            outputs = [(json.dumps(research), 1, True), ('{"sources":[]}', 2, True),
+                       (json.dumps({"sources": [source]}), 3, True), (json.dumps(self.draft), 4, False)]
+            with (
+                patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
+                patch("note_writer.verified_writer.get_grok_verified_json", side_effect=outputs) as api,
+                patch("note_writer.verified_writer.verify_quotation", side_effect=lambda url, *a, **kw: url),
+                patch("note_writer.verified_writer.returns_http_200", return_value=True),
+            ):
+                result = research_post_and_write_note(self.post)
+            self.assertEqual(result.note is not None, expected)
+            self.assertIn(report["excerpt"], api.call_args_list[2].args[0])
+            if not expected:
+                self.assertEqual(result.reason_code, "no_independent_corroboration")
+
     def test_second_search_can_corroborate_verified_reporting(self):
         initial_source = self.research["sources"][0]
         initial_source.update(kind="independent_reporting", publisher="Campus Chronicle", basis="Original campus reporting")
