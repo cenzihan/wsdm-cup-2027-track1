@@ -38,6 +38,11 @@ _EVIDENCE_RETRY_ELIGIBILITY = """
     AND outcome IN ('research_inconclusive', 'no_verified_source', 'no_independent_corroboration')
     AND research_started IS NOT NULL AND previous_research_started IS NULL
 """
+_ASTRA_RETRY_ELIGIBILITY = f"""
+    {_EVIDENCE_RETRY_ELIGIBILITY}
+    AND (model_backend IS NULL OR model_backend != 'openai-verified')
+    AND submit_started IS NULL AND claim_opinion_score IS NULL
+"""
 _VIDEO_RETRY_ELIGIBILITY = f"{_EVIDENCE_RETRY_ELIGIBILITY} AND media_input='video_unavailable'"
 
 
@@ -197,7 +202,8 @@ def _reserve(db: sqlite3.Connection, post_id: str, research_limit: int, submissi
              research_since: float | None = None, research_total: int | None = None,
              cutoff: float | None = None, submissions_per_day: int | None = None,
              scoring: ScoringRun | None = None, retry_with_preview: bool = False,
-             lead_snapshot: str | None = None, previous_leads: str | None = None) -> bool:
+             lead_snapshot: str | None = None, previous_leads: str | None = None,
+             retry_with_astra: bool = False) -> bool:
     with db:
         db.execute("BEGIN IMMEDIATE")
         now = time.time()
@@ -211,12 +217,16 @@ def _reserve(db: sqlite3.Connection, post_id: str, research_limit: int, submissi
         if submissions_per_day is not None and _daily_publications(db, now) >= submissions_per_day:
             return False
         backend = scoring.model_backend if scoring else os.getenv("NOTE_WRITER_BACKEND")
-        if retry_with_preview or previous_leads is not None:
-            retry_rule = _VIDEO_RETRY_ELIGIBILITY if retry_with_preview else (
-                f"{_EVIDENCE_RETRY_ELIGIBILITY} AND research_leads=?"
-            )
+        if retry_with_preview or previous_leads is not None or retry_with_astra:
             params = (now, lead_snapshot, backend, post_id)
-            if not retry_with_preview:
+            if retry_with_astra:
+                if not scoring or backend != "openai-verified":
+                    return False
+                retry_rule = _ASTRA_RETRY_ELIGIBILITY
+            elif retry_with_preview:
+                retry_rule = _VIDEO_RETRY_ELIGIBILITY
+            else:
+                retry_rule = f"{_EVIDENCE_RETRY_ELIGIBILITY} AND research_leads=?"
                 params += (previous_leads,)
             result = db.execute(f"""
                 UPDATE posts SET phase='researching', previous_research_started=research_started,
@@ -460,6 +470,16 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
             media.media_type in {"video", "animated_gif"} and media.preview_image_url for media in item.post.media
         )]
     preview_count = len(candidates) if retry_with_preview else 0
+    astra_retry_count = 0
+    if not candidates and below_weekly_target and scoring and scoring.model_backend == "openai-verified":
+        # A different search engine can recover missing evidence. Never revisit a scored or submitted draft.
+        eligible = {row[0] for row in db.execute(f"SELECT post_id FROM posts WHERE {_ASTRA_RETRY_ELIGIBILITY}")}
+        candidates = [item for item in fresh + late if item.post.post_id in eligible
+                      and late_age_limits.get(item.post.post_id, 0) <= _REQUESTED_RESEARCH_SECONDS
+                      and (item.note_request_suggestions or item.suggested_source_links_with_counts
+                           or item.post.external_links)]
+        retry_with_preview = False
+        astra_retry_count = len(candidates)
     requested_count = 0
     if not candidates and requested:
         candidates = [item for item in requested if item.post.post_id not in phases]
@@ -480,7 +500,7 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
                     rolling=rolling, research_since=research_since, research_total=research_total, cutoff=cutoff,
                     submissions_per_day=submissions_per_day, scoring=scoring,
                     retry_with_preview=retry_with_preview, lead_snapshot=lead_snapshot,
-                    previous_leads=new_lead_retries.get(post_id)):
+                    previous_leads=new_lead_retries.get(post_id), retry_with_astra=bool(astra_retry_count)):
             age_limit = late_age_limits.get(post_id, _FRESHNESS_SECONDS)
             write_attempted = _process(db, item, max_age_seconds=age_limit, cutoff=cutoff, evaluate=scoring is not None)
             attempts += 1
@@ -499,7 +519,7 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
          high_demand_late_candidates=sum(late_age_limits[item.post.post_id] > _REQUESTED_RESEARCH_SECONDS
                                          for item in fallback),
          preview_retry_candidates=preview_count, requested_backlog_candidates=requested_count,
-         new_lead_retry_candidates=len(new_lead_retries),
+         new_lead_retry_candidates=len(new_lead_retries), astra_retry_candidates=astra_retry_count,
          checked=attempts, filtered=filtered,
          counts=counts, research_used=researched, research_limit=research_limit, publication_slots_used=used,
          session_research=session if research_total else None,

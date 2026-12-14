@@ -81,6 +81,45 @@ class LiveWriterTest(unittest.TestCase):
             live_writer._poll(self.db, 100, 10, None, rolling=True, scoring=scoring, report_status=False)
             process.assert_not_called()
 
+    def test_astra_can_research_a_recent_unresolved_legacy_claim_with_leads_once(self):
+        scoring = ScoringRun(datetime(2026, 12, 12, tzinfo=UTC).timestamp(), Path("unused.json"),
+                             model_backend="openai-verified")
+        now = scoring.starts_at + DAY_SECONDS
+        items = [candidate(str(i)) for i in range(6)]
+        for item in items[:-1]:
+            item.note_request_suggestions = [{"suggestion": "Use the primary record"}]
+        with self.db:
+            self.db.execute("INSERT INTO run VALUES (1)")
+            self.db.executemany("""
+                INSERT INTO posts (post_id, phase, outcome, research_started, model_backend,
+                                   claim_opinion_score, submit_started, model_cost_ticks)
+                VALUES (?, 'skipped', ?, ?, ?, ?, ?, 25)
+            """, [(str(i), reason, now - 1800, backend, score, submitted)
+                  for i, (reason, backend, score, submitted) in enumerate([
+                      ("no_verified_source", None, None, None),
+                      ("research_inconclusive", "openai-verified", None, None),
+                      ("no_verified_source", None, -0.1, None),
+                      ("no_verified_source", None, None, now - 100),
+                      ("no_material_correction", None, None, None),
+                      ("no_independent_corroboration", "xai-verified", None, None),
+                  ])])
+        with (
+            patch.object(ScoringRun, "grant_hold", return_value=None),
+            patch("live_writer.time.time", return_value=now),
+            patch("live_writer._remaining_write_quota", return_value=10),
+            patch("live_writer.get_posts_eligible_for_notes", return_value=items),
+            patch("live_writer._process", return_value=False) as process,
+        ):
+            live_writer._poll(self.db, 100, 10, None, rolling=True, scoring=scoring, report_status=False)
+            process.assert_called_once_with(self.db, items[0], max_age_seconds=8 * 3600, cutoff=None, evaluate=True)
+            row = self.db.execute("""
+                SELECT model_backend, previous_model_cost_ticks, previous_research_started FROM posts WHERE post_id='0'
+            """).fetchone()
+            self.assertEqual(row, ("openai-verified", 25, now - 1800))
+            self.db.execute("UPDATE posts SET phase='skipped' WHERE post_id='0'")
+            self.db.commit()
+            self.assertFalse(live_writer._reserve(self.db, "0", 10, None, scoring=scoring, retry_with_astra=True))
+
     def test_rolling_research_reopens_without_erasing_old_attempts(self):
         with self.db:
             self.db.execute("INSERT INTO posts (post_id, phase, research_started) VALUES ('old', 'skipped', 100)")
