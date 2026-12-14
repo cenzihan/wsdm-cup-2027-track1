@@ -116,7 +116,24 @@ class AstraWriterTest(unittest.TestCase):
                 patch.object(AstraResearch, "run", side_effect=[(draft, 1, False), (review, 1, False)]),
                 patch("note_writer.verified_writer.returns_http_200", return_value=accessible),
             ):
-                self.assertIsNone(revise_verified_note("{}", original, 0)[0])
+                events = []
+                self.assertIsNone(revise_verified_note("{}", original, 0, report=events.append)[0])
+                self.assertEqual(events, ["review_evidence_gap" if accessible else "citation_unavailable"])
+
+    def test_revision_distinguishes_abstention_duplicate_and_interruption(self):
+        original = "The deadline is July 5.\nhttps://example.org/register"
+        for verdict, text, reason in (("NO NOTE NEEDED", "", "no_added_value"),
+                                      ("NOT ENOUGH EVIDENCE", "", "evidence_gap"),
+                                      ("MATERIAL CORRECTION", "The deadline is July 5.", "same_wording")):
+            events = []
+            draft = json.dumps({"verdict": verdict, "note_text": text})
+            with patch.object(AstraResearch, "run", return_value=(draft, 1, False)):
+                self.assertIsNone(revise_verified_note("{}", original, 0, report=events.append)[0])
+            self.assertEqual(events, [reason])
+        events = []
+        with patch.object(AstraResearch, "run", side_effect=TimeoutError("private detail")):
+            self.assertEqual(revise_verified_note("{}", original, 0, report=events.append), (None, None))
+        self.assertEqual(events, ["unavailable"])
 
     @patch("note_writer.openai_responses.time.sleep")
     def test_count_backoff_excludes_rejected_reads_and_all_generation_requests(self, sleep):

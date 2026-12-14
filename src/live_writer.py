@@ -296,10 +296,13 @@ def _process(db: sqlite3.Connection, item: PostWithContext, *, max_age_seconds: 
             # Reserve the full attempt until the additional usage has been reconciled.
             with db:
                 db.execute("UPDATE posts SET model_cost_ticks=NULL WHERE post_id=?", (post_id,))
-            revised, total = revise_verified_note(result.revision_context, result.note.note_text, result.model_cost_ticks)
+            reasons = []
+            revised, total = revise_verified_note(result.revision_context, result.note.note_text,
+                                                  result.model_cost_ticks, report=reasons.append)
             with db:
                 db.execute("UPDATE posts SET model_cost_ticks=? WHERE post_id=?", (total, post_id))
-            _log("revision", post_id=post_id, first_score=score, revised=bool(revised), total_cost_ticks=total)
+            _log("revision", post_id=post_id, first_score=score, revised=bool(revised),
+                 outcome=next(iter(reasons), None), total_cost_ticks=total)
             elapsed = round(time.monotonic() - start, 1)
             if revised:
                 result.note = result.note.model_copy(update={"note_text": revised})
