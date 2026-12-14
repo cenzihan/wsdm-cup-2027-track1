@@ -263,6 +263,20 @@ confirmed expiry of the two gift balances if known. The writer stops at that tim
 recorded Grok costs to stay within the verified balance. Attempts with no reported cost, including
 work interrupted by a restart, use a $0.55 estimate. The writer holds a $5 reserve.
 
+#### Run the scoring writer with Astra
+
+Set `NOTE_WRITER_BACKEND=openai-verified` and supply an OpenAI project key as `OPENAI_API_KEY`. The writer calls `gpt-6.3-astra` with web search for research and tools disabled for drafting and review. The same local citation checks, X pre-evaluation and duplicate prevention apply. Keep one scoring worker for the enrolled X account.
+
+On Windows, run the launcher with the existing xurl login and an OpenAI project key in the environment. The launcher also supports a locally encrypted credential at `%LOCALAPPDATA%\WSDM-Track1\astra-api-key.dpapi`.
+
+```powershell
+.\scripts\run_astra.ps1
+```
+
+The launcher uses a separate Astra grant record at `%LOCALAPPDATA%\WSDM-Track1\astra-scoring-grants.json`. Set `model_backend` to `openai-verified`. Record the actual OpenAI and X gift balances as `openai_gift_usd` and `x_gift_usd` and their verification timestamp as `verified_at`. A gift-only record uses `scoring_grants_confirmed: true`, `auto_top_up_off: true` and zeros for `openai_prepaid_usd`, `openai_postpaid_limit_usd` and `x_prepaid_usd`. Choose `grants_expire_at` based on the confirmed expiry of those balances. While verification is pending, the writer can reconcile X ratings and reports a funding hold before researching any posts.
+
+Astra counts input tokens before generation, bounds search calls and output, and accounts for text and search charges. Its local planning allowance is $2 per research attempt, with conservative token estimates for incomplete usage. Confirm the provider's funding and spending limit alongside this local guard. [Astra model and API pricing](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+
 #### A.3 Do a dry run
 
 A dry run fetches real posts and writes draft notes, but does not call the X API to submit the note. Use it to confirm everything is connected.

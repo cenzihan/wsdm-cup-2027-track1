@@ -170,11 +170,11 @@ def research_post_and_write_note(
     backend = os.getenv("NOTE_WRITER_BACKEND", "xai")
 
     try:
-        if backend in ("cursor", "xai-verified"):
+        if backend in ("cursor", "xai-verified", "openai-verified"):
             post = post_with_context.post
             image = None
             followup_video_id = None
-            search_x = "links" if source_links else None
+            search_x = "links" if source_links and backend != "openai-verified" else None
             media_post = post
             media_role = "original"
             if not post.media:
@@ -201,7 +201,7 @@ def research_post_and_write_note(
                     if backend == "xai-verified" and media.media_type == "video" and media_post.post_id.isdecimal():
                         followup_video_id = media_post.post_id
                 if media_input in {"video_preview", "video_unavailable"}:
-                    if media.media_type == "video" and media_role == "original":
+                    if media.media_type == "video" and media_role == "original" and backend != "openai-verified":
                         search_x = "video"
                     post_with_context_description += f"No local playback or audio from the {media_role} post's clip is available.\n"
                     if media_input == "video_preview":

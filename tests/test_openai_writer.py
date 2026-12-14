@@ -1,0 +1,62 @@
+import json
+import unittest
+from datetime import UTC, datetime
+from unittest.mock import patch
+
+from data_models import Post, PostWithContext
+from note_writer.openai_responses import ASTRA_MODEL, AstraResearch
+from note_writer.write_note import research_post_and_write_note
+
+
+def response(result: dict, *, searched: bool = False) -> dict:
+    output = [{"type": "web_search_call"}] if searched else []
+    output.append({"type": "message", "content": [{"type": "output_text", "text": json.dumps(result)}]})
+    return {"status": "completed", "model": ASTRA_MODEL,
+            "usage": {"input_tokens": 2000, "output_tokens": 250}, "output": output}
+
+
+class AstraWriterTest(unittest.TestCase):
+    def test_astra_research_checks_public_evidence_and_reviews_the_draft(self):
+        claim = "The registration deadline is June 5."
+        post = PostWithContext(post=Post(post_id="100", author_id="1", text=claim,
+                                         created_at=datetime.now(UTC), media=[]))
+        url = "https://example.org/register"
+        excerpt = "Registration closes on July 5 at 11:59 p.m. local time."
+        research = {"decision": "SUPPORTED CORRECTION", "claim": claim, "misleading_tag": "factual_error",
+                    "sources": [{"url": url, "excerpt": excerpt, "kind": "primary", "publisher": "Registrar",
+                                 "source_date": None, "basis": "Official registration deadline"}]}
+        draft = {"verdict": "MATERIAL CORRECTION", "note_text": "The registrar's deadline is July 5."}
+        count = {"input_tokens": 1000}
+        with (
+            patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "openai-verified"}),
+            patch("note_writer.openai_responses._request",
+                  side_effect=[count, response(research, searched=True), count, response(draft),
+                               count, response(draft)]) as api,
+            patch("note_writer.verified_writer.get_grok_verified_json") as grok,
+            patch("note_writer.verified_writer.verify_quotation", return_value=url) as verify,
+            patch("note_writer.verified_writer.returns_http_200", return_value=True),
+        ):
+            result = research_post_and_write_note(post, review_draft=True)
+        grok.assert_not_called()
+        verify.assert_called_once_with(url, excerpt, rejections={})
+        self.assertEqual(result.note.note_text, f"{draft['note_text']}\n{url}")
+        self.assertEqual(result.draft_review, "kept")
+        self.assertGreater(result.model_cost_ticks, 0)
+        research_call, draft_call, review_call = [call.args[1] for call in api.call_args_list[1::2]]
+        self.assertEqual(research_call["tools"], [{"type": "web_search", "search_context_size": "low"}])
+        self.assertEqual(research_call["max_tool_calls"], 2)
+        for payload in (research_call, draft_call, review_call):
+            self.assertEqual(payload["model"], ASTRA_MODEL)
+            self.assertFalse(payload["store"])
+            self.assertTrue(payload["text"]["format"]["strict"])
+        self.assertNotIn("tools", draft_call)
+        self.assertNotIn("tools", review_call)
+
+    def test_astra_declines_generation_when_the_stage_exceeds_its_allowance(self):
+        with (
+            patch("note_writer.openai_responses._request", return_value={"input_tokens": 200_000}) as api,
+            self.assertRaisesRegex(RuntimeError, "remaining Astra allowance"),
+        ):
+            AstraResearch().run("Check the relevant public record.", {}, search=True)
+        api.assert_called_once()
+        self.assertTrue(api.call_args.args[0].endswith("/input_tokens"))

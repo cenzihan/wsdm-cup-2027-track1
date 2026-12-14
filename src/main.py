@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import List
 
 import dotenv
+
 from cnapi.get_api_eligible_posts import get_posts_eligible_for_notes
 from cnapi.submit_note import submit_note
 from data_models import NoteResult, PostWithContext
@@ -27,11 +28,15 @@ def _xurl_error_details(exc: Exception) -> str:
 
 def _check_setup() -> None:
     """Fail early, with a clear message, on the most common setup problems."""
-    if os.getenv("NOTE_WRITER_BACKEND", "xai") == "cursor":
+    backend = os.getenv("NOTE_WRITER_BACKEND", "xai")
+    if backend == "cursor":
         try:
             cursor_command()
         except RuntimeError as exc:
             sys.exit(str(exc))
+    elif backend == "openai-verified":
+        if not os.getenv("OPENAI_API_KEY"):
+            sys.exit("OPENAI_API_KEY is not set for the Astra writer.")
     elif not os.getenv("XAI_API_KEY"):
         sys.exit("XAI_API_KEY is not set. Copy .env.example to .env and fill in your xAI API key.")
     if shutil.which("xurl") is None:
@@ -165,10 +170,10 @@ if __name__ == "__main__":
         parser.error("Scoring mode requires --continuous.")
     if args.continuous:
         backend = os.getenv("NOTE_WRITER_BACKEND")
-        if test_mode or args.dry_run or backend not in ("cursor", "xai-verified"):
+        if test_mode or args.dry_run or backend not in ("cursor", "xai-verified", "openai-verified"):
             parser.error("Continuous production requires TEST_MODE=false and a verified writer backend.")
-        if backend == "xai-verified" and args.scoring_grants is None:
-            parser.error("The direct Grok production backend requires --scoring-grants.")
+        if backend in ("xai-verified", "openai-verified") and args.scoring_grants is None:
+            parser.error("A direct API production backend requires --scoring-grants.")
         if (not 1 <= args.num_posts <= 100 or args.max_live_research < 1
                 or (args.max_live_notes is not None and args.max_live_notes < 1) or args.poll_seconds < 60):
             parser.error("Use 1–100 feed posts, positive limits and at least 60 seconds between polls.")

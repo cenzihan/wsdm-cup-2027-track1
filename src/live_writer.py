@@ -16,6 +16,7 @@ from cnapi.get_api_eligible_posts import get_posts_eligible_for_notes
 from cnapi.submit_note import submit_note
 from cnapi.xurl_util import run_xurl
 from data_models import PostWithContext, ProposedMisleadingNote
+from note_writer.openai_responses import ASTRA_MODEL
 from note_writer.write_note import research_lead_keys, research_post_and_write_note
 from scoring import DAY_SECONDS as _DAY_SECONDS
 from scoring import WEEKLY_TARGET, ScoringRun, note_timestamp
@@ -205,30 +206,33 @@ def _reserve(db: sqlite3.Connection, post_id: str, research_limit: int, submissi
             return False
         if submissions_per_day is not None and _daily_publications(db, now) >= submissions_per_day:
             return False
+        backend = scoring.model_backend if scoring else os.getenv("NOTE_WRITER_BACKEND")
         if retry_with_preview or previous_leads is not None:
             retry_rule = _VIDEO_RETRY_ELIGIBILITY if retry_with_preview else (
                 f"{_EVIDENCE_RETRY_ELIGIBILITY} AND research_leads=?"
             )
-            params = (now, lead_snapshot, post_id)
+            params = (now, lead_snapshot, backend, post_id)
             if not retry_with_preview:
                 params += (previous_leads,)
             result = db.execute(f"""
                 UPDATE posts SET phase='researching', previous_research_started=research_started,
                     previous_model_cost_ticks=model_cost_ticks, research_started=?, model_cost_ticks=NULL,
-                    research_leads=?
+                    research_leads=?, previous_model_backend=model_backend, model_backend=?
                 WHERE post_id=? AND {retry_rule}
                 """, params)
             return result.rowcount == 1
         if from_initial_feed:
             if used:
                 return False
-            result = db.execute("""UPDATE posts SET phase='researching', research_started=?, research_leads=?
-                                   WHERE post_id=? AND phase='initial_snapshot'""", (now, lead_snapshot, post_id))
+            result = db.execute("""
+                UPDATE posts SET phase='researching', research_started=?, research_leads=?, model_backend=?
+                WHERE post_id=? AND phase='initial_snapshot'
+                """, (now, lead_snapshot, backend, post_id))
             return result.rowcount == 1
         result = db.execute("""
-            INSERT OR IGNORE INTO posts (post_id, phase, research_started, research_leads)
-            VALUES (?, 'researching', ?, ?)
-            """, (post_id, now, lead_snapshot))
+            INSERT OR IGNORE INTO posts (post_id, phase, research_started, research_leads, model_backend)
+            VALUES (?, 'researching', ?, ?, ?)
+            """, (post_id, now, lead_snapshot, backend))
         return result.rowcount == 1
 
 
@@ -492,6 +496,7 @@ def _initialize(db: sqlite3.Connection) -> None:
             ("evidence_count", "INTEGER"), ("media_input", "TEXT"), ("claim_opinion_score", "REAL"),
             ("model_cost_ticks", "INTEGER"), ("previous_research_started", "REAL"), ("previous_model_cost_ticks", "INTEGER"),
             ("research_leads", "TEXT"),
+            ("model_backend", "TEXT"), ("previous_model_backend", "TEXT"),
         ):
             if column not in columns:
                 db.execute(f"ALTER TABLE posts ADD COLUMN {column} {data_type}")
@@ -529,6 +534,8 @@ def run_live(*, size: int, interval: int, research_limit: int, submission_limit:
         backend = os.getenv("NOTE_WRITER_BACKEND")
         if backend == "xai-verified":
             research_model = draft_model = os.getenv("WSDM_GROK_MODEL", "grok-4.3")
+        elif backend == "openai-verified":
+            research_model = draft_model = ASTRA_MODEL
         else:
             research_model = os.getenv("CURSOR_AGENT_MODEL", "default[]")
             draft_model = os.getenv("CURSOR_DRAFT_MODEL")

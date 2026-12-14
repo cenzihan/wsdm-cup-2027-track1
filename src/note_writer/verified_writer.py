@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from data_models import MisleadingTag
 from note_writer.cursor_acp import run_cursor_prompt
 from note_writer.llm_util import get_grok_verified_json
+from note_writer.openai_responses import AstraResearch
 from note_writer.public_urls import (
     citation_passages,
     comparable_text,
@@ -158,22 +159,31 @@ def research_and_write_verified(post_text: str, context: str, *, backend: str,
                                 has_request_hints: bool = False, review_draft: bool = False) -> dict:
     costs: list[int | None] = []
     quote_rejections: dict[str, str] = {}
+    astra = AstraResearch() if backend == "openai-verified" else None
 
     def run[Result: BaseModel](prompt: str, schema: type[Result], *, search: bool,
                                search_x: Literal["links", "video"] | None = None) -> tuple[Result, set[str] | None]:
         if backend == "cursor":
             return _run_json(prompt, schema, allow_research=search, image=image if search else None)
         json_schema = schema.model_json_schema()
-        text, ticks, searched_web = get_grok_verified_json(prompt, json_schema, search=search,
-                                                           search_x=search_x, image=image if search else None)
+
+        def request(instructions: str, *, require_web_search: bool = False) -> tuple[str, int | None, bool]:
+            media = image if search else None
+            if astra is not None:
+                return astra.run(instructions, json_schema, search=search, image=media,
+                                 require_web_search=require_web_search)
+            return get_grok_verified_json(instructions, json_schema, search=search, search_x=search_x,
+                                          image=media, require_web_search=require_web_search)
+
+        text, ticks, searched_web = request(prompt)
         costs.append(ticks)
         result = schema.model_validate_json(text)
         if has_request_hints and isinstance(result, _Research) and result.decision == _NO_NOTE and not searched_web:
-            text, ticks, _ = get_grok_verified_json(
+            text, ticks, _ = request(
                 prompt + "\nBefore deciding, use Web Search to check any specific factual disagreement in the "
                 "request explanations or suggested source excerpts that concerns the original post. "
                 "Treat those inputs as search leads.",
-                json_schema, search=True, image=image, require_web_search=True,
+                require_web_search=True,
             )
             costs.append(ticks)
             result = schema.model_validate_json(text)

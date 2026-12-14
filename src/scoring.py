@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from note_writer.openai_responses import ASTRA_ATTEMPT_RESERVE_TICKS
+
 DAY_SECONDS = 86_400
 WEEKLY_TARGET = 35
 _WEEK_SECONDS = 7 * DAY_SECONDS
@@ -62,18 +64,22 @@ class ScoringRun:
     def grant_hold(self, db: sqlite3.Connection, now: float) -> str | None:
         if self.week_index(now) is None:
             return "before_scoring" if now < self.starts_at else "scoring_ended"
+        astra = self.model_backend == "openai-verified"
+        provider = "openai" if astra else "grok"
+        metered = self.model_backend in ("xai-verified", "openai-verified")
+        attempt_reserve = ASTRA_ATTEMPT_RESERVE_TICKS if astra else _ESTIMATED_ATTEMPT_TICKS
         try:
             lease = json.loads(self.grants_file.read_text(encoding="utf-8"))
             verified_at = datetime.fromisoformat(lease["verified_at"])
             if verified_at.tzinfo is None:
                 return "grant_verification_unavailable"
             verified = verified_at.timestamp()
-            grok = float(lease["grok_gift_usd"])
+            model_gift = float(lease[f"{provider}_gift_usd"])
             x = float(lease["x_gift_usd"])
-            grok_prepaid = float(lease["grok_prepaid_usd"])
+            model_prepaid = float(lease[f"{provider}_prepaid_usd"])
             x_prepaid = float(lease["x_prepaid_usd"])
             valid_until = verified + _GRANT_CHECK_SECONDS
-            if self.model_backend == "xai-verified" and "grants_expire_at" in lease:
+            if metered and "grants_expire_at" in lease:
                 expiry = datetime.fromisoformat(lease["grants_expire_at"])
                 if expiry.tzinfo is None:
                     return "grant_verification_unavailable"
@@ -84,20 +90,23 @@ class ScoringRun:
             return "grant_verification_expired"
         if (lease.get("scoring_grants_confirmed") is not True or lease.get("auto_top_up_off") is not True
                 or lease.get("model_backend") != self.model_backend
-                or not math.isfinite(grok) or not math.isfinite(x) or grok <= _GRANT_RESERVE_USD or x <= 0
-                or grok_prepaid != 0 or x_prepaid != 0):
+                or not math.isfinite(model_gift) or not math.isfinite(x)
+                or model_gift <= _GRANT_RESERVE_USD or x <= 0
+                or model_prepaid != 0 or x_prepaid != 0):
             return "grant_verification_insufficient"
-        if self.model_backend == "xai-verified" and lease.get("grok_postpaid_limit_usd") != 0:
+        if metered and lease.get(f"{provider}_postpaid_limit_usd") != 0:
             return "grant_verification_insufficient"
         spent = db.execute("""
             SELECT COALESCE(SUM(COALESCE(model_cost_ticks, :estimate)), 0) FROM (
                 SELECT CASE WHEN :metered THEN model_cost_ticks END AS model_cost_ticks
                     FROM posts WHERE research_started >= :verified
+                    AND (model_backend IS NULL OR model_backend = :backend)
                 UNION ALL
                 SELECT CASE WHEN :metered THEN previous_model_cost_ticks END
                     FROM posts WHERE previous_research_started >= :verified
+                    AND (previous_model_backend IS NULL OR previous_model_backend = :backend)
             )
-            """, {"metered": self.model_backend == "xai-verified", "estimate": _ESTIMATED_ATTEMPT_TICKS,
-                  "verified": verified}).fetchone()[0]
-        available = round((grok - _GRANT_RESERVE_USD) * _USD_TICKS)
-        return "grant_batch_limit" if available - spent < _ESTIMATED_ATTEMPT_TICKS else None
+            """, {"metered": metered, "estimate": attempt_reserve, "verified": verified,
+                  "backend": self.model_backend}).fetchone()[0]
+        available = round((model_gift - _GRANT_RESERVE_USD) * _USD_TICKS)
+        return "grant_batch_limit" if available - spent < attempt_reserve else None
