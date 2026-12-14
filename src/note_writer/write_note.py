@@ -11,6 +11,7 @@ from data_models import (
     ProposedMisleadingNote,
 )
 from note_writer.llm_util import get_grok_search_json_response
+from note_writer.openai_responses import AstraRequestError
 from note_writer.post_video import load_post_video
 from note_writer.public_urls import (
     citation_passages,
@@ -259,7 +260,11 @@ def research_post_and_write_note(
             response = get_grok_search_json_response(note_prompt, NOTE_RESPONSE_SCHEMA)
     except Exception as e:  # noqa: BLE001 - isolate a failed research provider or malformed post from the worker
         reason = "research_timeout" if isinstance(e, TimeoutError) else "research_error"
-        return NoteResult(post=post_with_context, error=str(e), context_description=post_with_context_description,
+        category = e.category if isinstance(e, AstraRequestError) else type(e).__name__
+        if isinstance(e, AstraRequestError) and e.category.startswith("astra_count_") and not e.category.endswith(
+                ("_401", "_403", "_429", "_400")):
+            reason = "token_count_interrupted"
+        return NoteResult(post=post_with_context, error=category, context_description=post_with_context_description,
                           reason_code=reason, media_input=media_input)
 
     if response["decision"] != "WRITE NOTE":

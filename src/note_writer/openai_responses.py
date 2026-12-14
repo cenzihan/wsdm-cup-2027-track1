@@ -25,16 +25,34 @@ def astra_organization() -> str:
     return org
 
 
+class AstraRequestError(RuntimeError):
+    """A safe operational category, without any request or response body."""
+
+    def __init__(self, stage: str, reason: str):
+        self.category = f"astra_{stage}_{reason}"
+        super().__init__(self.category)
+
+
 def _request(url: str, payload: dict) -> dict:
     api_key = os.environ.get("OPENAI_API_KEY")
     if not api_key:
         raise RuntimeError("OPENAI_API_KEY is required for the Astra writer.")
     headers = {"Authorization": f"Bearer {api_key}", "OpenAI-Organization": astra_organization()}
-    response = requests.post(url, json=payload, headers=headers,
-                             timeout=(10, 180), allow_redirects=False)
-    if response.status_code != 200:
-        raise RuntimeError(f"OpenAI API returned HTTP {response.status_code}.")
-    return response.json()
+    stage = "count" if url == f"{_RESPONSE_URL}/input_tokens" else "generate"
+    for attempt in range(2):
+        try:
+            response = requests.post(url, json=payload, headers=headers,
+                                     timeout=(15, 180), allow_redirects=False)
+        except (requests.Timeout, requests.ConnectionError) as exc:
+            if not attempt and stage == "count":
+                continue
+            raise AstraRequestError(stage, type(exc).__name__) from None
+        if response.status_code == 200:
+            return response.json()
+        if not attempt and stage == "count" and response.status_code in (502, 503, 504):
+            continue
+        raise AstraRequestError(stage, f"http_{response.status_code}")
+    raise AstraRequestError(stage, "unavailable")
 
 
 def _token_count(value: object) -> int:

@@ -14,6 +14,10 @@ def interrupted_read_reason(error: subprocess.CalledProcessError) -> str | None:
         return "a TLS timeout"
     if re.search(r"\beof\b", message):
         return "an interrupted connection"
+    if "connection reset" in message or "forcibly closed" in message:
+        return "a connection reset"
+    if "i/o timeout" in message or "deadline exceeded" in message:
+        return "a read timeout"
     return None
 
 

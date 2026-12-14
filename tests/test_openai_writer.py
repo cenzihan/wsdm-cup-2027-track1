@@ -3,8 +3,15 @@ import unittest
 from datetime import UTC, datetime
 from unittest.mock import patch
 
+import requests
+
 from data_models import Post, PostWithContext
-from note_writer.openai_responses import ASTRA_MODEL, AstraResearch
+from note_writer.openai_responses import (
+    ASTRA_MODEL,
+    AstraRequestError,
+    AstraResearch,
+    _request,
+)
 from note_writer.verified_writer import revise_verified_note
 from note_writer.write_note import research_post_and_write_note
 
@@ -107,6 +114,19 @@ class AstraWriterTest(unittest.TestCase):
                 patch("note_writer.verified_writer.returns_http_200", return_value=accessible),
             ):
                 self.assertIsNone(revise_verified_note("{}", original, 0)[0])
+
+    def test_retry_count_once_but_never_repeat_a_generation_on_disconnect(self):
+        url = "https://api.openai.com/v1/responses"
+        with (
+            patch.dict("os.environ", {"OPENAI_API_KEY": "mock", "OPENAI_ORG_ID": "org-funded"}),
+            patch("note_writer.openai_responses.requests.post", side_effect=requests.Timeout("private text")) as post,
+        ):
+            for endpoint, expected in ((url + "/input_tokens", 2), (url, 1)):
+                post.reset_mock()
+                with self.assertRaises(AstraRequestError) as error:
+                    _request(endpoint, {})
+                self.assertNotIn("private", str(error.exception))
+                self.assertEqual(post.call_count, expected)
 
     def test_astra_declines_generation_when_the_stage_exceeds_its_allowance(self):
         with (

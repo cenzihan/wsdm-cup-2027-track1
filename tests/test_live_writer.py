@@ -630,7 +630,7 @@ class LiveWriterTest(unittest.TestCase):
     def test_write_quota_reads_retry_but_note_submissions_do_not(self):
         response = {"data": {"can_write_notes": True, "remaining_quota": 10}}
         success = subprocess.CompletedProcess(["xurl"], 0, stdout=json.dumps(response))
-        for message in ("net/http: TLS handshake timeout", "unexpected EOF"):
+        for message in ("net/http: TLS handshake timeout", "unexpected EOF", "connection reset", "i/o timeout"):
             with self.subTest(message=message):
                 failure = subprocess.CalledProcessError(1, ["xurl"], stderr=message)
                 with patch("cnapi.xurl_util.subprocess.run", side_effect=[failure, success]) as xurl:

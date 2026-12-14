@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 
 from cnapi.get_api_eligible_posts import get_posts_eligible_for_notes
 from cnapi.submit_note import submit_note
-from cnapi.xurl_util import run_xurl
+from cnapi.xurl_util import interrupted_read_reason, run_xurl
 from data_models import PostWithContext, ProposedMisleadingNote
 from note_writer.openai_responses import ASTRA_MODEL
 from note_writer.verified_writer import revise_verified_note
@@ -35,7 +35,7 @@ _UNCONFIRMED_GRACE_SECONDS = 15 * 60
 _LINK_OR_HANDLE = re.compile(r"https?://\S+|(?<!\w)@[\w]+", re.IGNORECASE)
 _EVIDENCE_RETRY_ELIGIBILITY = """
     phase='skipped' AND note_id IS NULL
-    AND outcome IN ('research_inconclusive', 'no_verified_source', 'no_independent_corroboration')
+    AND outcome IN ('research_inconclusive', 'no_verified_source', 'no_independent_corroboration', 'token_count_interrupted')
     AND research_started IS NOT NULL AND previous_research_started IS NULL
 """
 _ASTRA_RETRY_ELIGIBILITY = f"""
@@ -274,7 +274,8 @@ def _process(db: sqlite3.Connection, item: PostWithContext, *, max_age_seconds: 
 
     if result.note is None:
         record("skipped", reason or "no_note")
-        _log("skipped", post_id=post_id, reason=reason, detail=result.refusal,
+        category = result.error if result.error and re.fullmatch(r"[a-zA-Z0-9_]{1,64}", result.error) else None
+        _log("skipped", post_id=post_id, reason=reason, detail=result.refusal, error_type=category,
              research_seconds=elapsed, media_input=result.media_input)
         return False
     if evaluate:
@@ -611,5 +612,7 @@ def run_live(*, size: int, interval: int, research_limit: int, submission_limit:
                       cutoff=cutoff, report_status=report_status, submissions_per_day=submissions_per_day,
                       scoring=scoring)
             except (subprocess.SubprocessError, RuntimeError, ValueError, OSError, sqlite3.OperationalError) as error:
-                _log("poll_retry", operation=operation, error_type=type(error).__name__)
+                reason = interrupted_read_reason(error) if isinstance(error, subprocess.CalledProcessError) else None
+                _log("poll_retry", operation=operation, error_type=type(error).__name__, reason=reason,
+                     **_submission_problem(error))
             time.sleep(interval)
