@@ -16,7 +16,7 @@ from cnapi.get_api_eligible_posts import get_posts_eligible_for_notes
 from cnapi.submit_note import submit_note
 from cnapi.xurl_util import run_xurl
 from data_models import PostWithContext, ProposedMisleadingNote
-from note_writer.write_note import research_post_and_write_note
+from note_writer.write_note import research_lead_keys, research_post_and_write_note
 from scoring import DAY_SECONDS as _DAY_SECONDS
 from scoring import WEEKLY_TARGET, ScoringRun, note_timestamp
 
@@ -31,11 +31,12 @@ _ACTIVE_IMPRESSIONS_PER_MINUTE = 1_000
 _STATUS_INTERVAL = 10 * 60
 _UNCONFIRMED_GRACE_SECONDS = 15 * 60
 _LINK_OR_HANDLE = re.compile(r"https?://\S+|(?<!\w)@[\w]+", re.IGNORECASE)
-_VIDEO_RETRY_ELIGIBILITY = """
-    phase='skipped' AND note_id IS NULL AND media_input='video_unavailable'
+_EVIDENCE_RETRY_ELIGIBILITY = """
+    phase='skipped' AND note_id IS NULL
     AND outcome IN ('research_inconclusive', 'no_verified_source', 'no_independent_corroboration')
     AND research_started IS NOT NULL AND previous_research_started IS NULL
 """
+_VIDEO_RETRY_ELIGIBILITY = f"{_EVIDENCE_RETRY_ELIGIBILITY} AND media_input='video_unavailable'"
 
 
 def _log(event: str, **fields) -> None:
@@ -190,7 +191,8 @@ def _reserve(db: sqlite3.Connection, post_id: str, research_limit: int, submissi
              *, from_initial_feed: bool = False, rolling: bool = False,
              research_since: float | None = None, research_total: int | None = None,
              cutoff: float | None = None, submissions_per_day: int | None = None,
-             scoring: ScoringRun | None = None, retry_with_preview: bool = False) -> bool:
+             scoring: ScoringRun | None = None, retry_with_preview: bool = False,
+             lead_snapshot: str | None = None, previous_leads: str | None = None) -> bool:
     with db:
         db.execute("BEGIN IMMEDIATE")
         now = time.time()
@@ -203,21 +205,30 @@ def _reserve(db: sqlite3.Connection, post_id: str, research_limit: int, submissi
             return False
         if submissions_per_day is not None and _daily_publications(db, now) >= submissions_per_day:
             return False
-        if retry_with_preview:
+        if retry_with_preview or previous_leads is not None:
+            retry_rule = _VIDEO_RETRY_ELIGIBILITY if retry_with_preview else (
+                f"{_EVIDENCE_RETRY_ELIGIBILITY} AND research_leads=?"
+            )
+            params = (now, lead_snapshot, post_id)
+            if not retry_with_preview:
+                params += (previous_leads,)
             result = db.execute(f"""
                 UPDATE posts SET phase='researching', previous_research_started=research_started,
-                    previous_model_cost_ticks=model_cost_ticks, research_started=?, model_cost_ticks=NULL
-                WHERE post_id=? AND {_VIDEO_RETRY_ELIGIBILITY}
-                """, (now, post_id))
+                    previous_model_cost_ticks=model_cost_ticks, research_started=?, model_cost_ticks=NULL,
+                    research_leads=?
+                WHERE post_id=? AND {retry_rule}
+                """, params)
             return result.rowcount == 1
         if from_initial_feed:
             if used:
                 return False
-            result = db.execute("""UPDATE posts SET phase='researching', research_started=?
-                                   WHERE post_id=? AND phase='initial_snapshot'""", (now, post_id))
+            result = db.execute("""UPDATE posts SET phase='researching', research_started=?, research_leads=?
+                                   WHERE post_id=? AND phase='initial_snapshot'""", (now, lead_snapshot, post_id))
             return result.rowcount == 1
-        result = db.execute("INSERT OR IGNORE INTO posts (post_id, phase, research_started) VALUES (?, 'researching', ?)",
-                            (post_id, now))
+        result = db.execute("""
+            INSERT OR IGNORE INTO posts (post_id, phase, research_started, research_leads)
+            VALUES (?, 'researching', ?, ?)
+            """, (post_id, now, lead_snapshot))
         return result.rowcount == 1
 
 
@@ -390,7 +401,28 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
         phase in {"submitted", "submitting", "researching"} for phase in phases.values()
     )
     fallback = [item for item in late if item.post.post_id not in phases] if not new and not backlog_trial else []
-    candidates = fresh if backlog_trial else new or fallback
+    candidates = list(fresh if backlog_trial else new or fallback)
+    new_lead_retries: dict[str, str] = {}
+    if below_weekly_target and not candidates:
+        previous_snapshots = dict(db.execute(f"""
+            SELECT post_id, research_leads FROM posts WHERE {_EVIDENCE_RETRY_ELIGIBILITY}
+            """))
+        baselines = []
+        for item in fresh + late:
+            post_id = item.post.post_id
+            if post_id not in previous_snapshots:
+                continue
+            leads = research_lead_keys(item)
+            previous_leads = previous_snapshots[post_id]
+            if previous_leads is None:
+                baselines.append((json.dumps(sorted(leads)), post_id))
+            elif leads.difference(json.loads(previous_leads)):
+                candidates.append(item)
+                new_lead_retries[post_id] = previous_leads
+        if baselines:
+            with db:
+                db.executemany("UPDATE posts SET research_leads=? WHERE post_id=? AND research_leads IS NULL",
+                               baselines)
     retry_with_preview = below_weekly_target and not candidates
     if retry_with_preview:
         eligible = {row[0] for row in db.execute(f"SELECT post_id FROM posts WHERE {_VIDEO_RETRY_ELIGIBILITY}")}
@@ -406,11 +438,14 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
                                       _priority(item, growth.get(item.post.post_id, 0))), reverse=True)
     attempts = 0
     for item in candidates:
-        if _reserve(db, item.post.post_id, research_limit, submission_limit, from_initial_feed=backlog_trial,
+        post_id = item.post.post_id
+        lead_snapshot = json.dumps(sorted(research_lead_keys(item))) if scoring else None
+        if _reserve(db, post_id, research_limit, submission_limit, from_initial_feed=backlog_trial,
                     rolling=rolling, research_since=research_since, research_total=research_total, cutoff=cutoff,
                     submissions_per_day=submissions_per_day, scoring=scoring,
-                    retry_with_preview=retry_with_preview):
-            age_limit = late_age_limits.get(item.post.post_id, _FRESHNESS_SECONDS)
+                    retry_with_preview=retry_with_preview, lead_snapshot=lead_snapshot,
+                    previous_leads=new_lead_retries.get(post_id)):
+            age_limit = late_age_limits.get(post_id, _FRESHNESS_SECONDS)
             write_attempted = _process(db, item, max_age_seconds=age_limit, cutoff=cutoff, evaluate=scoring is not None)
             attempts += 1
             if x_slots is not None and write_attempted:
@@ -428,6 +463,7 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
          high_demand_late_candidates=sum(late_age_limits[item.post.post_id] > _REQUESTED_RESEARCH_SECONDS
                                          for item in fallback),
          preview_retry_candidates=len(candidates) if retry_with_preview else 0,
+         new_lead_retry_candidates=len(new_lead_retries),
          checked=attempts, filtered=filtered,
          counts=counts, research_used=researched, research_limit=research_limit, publication_slots_used=used,
          session_research=session if research_total else None,
@@ -455,6 +491,7 @@ def _initialize(db: sqlite3.Connection) -> None:
             ("submit_started", "REAL"), ("outcome", "TEXT"), ("research_seconds", "REAL"),
             ("evidence_count", "INTEGER"), ("media_input", "TEXT"), ("claim_opinion_score", "REAL"),
             ("model_cost_ticks", "INTEGER"), ("previous_research_started", "REAL"), ("previous_model_cost_ticks", "INTEGER"),
+            ("research_leads", "TEXT"),
         ):
             if column not in columns:
                 db.execute(f"ALTER TABLE posts ADD COLUMN {column} {data_type}")

@@ -259,6 +259,54 @@ class LiveWriterTest(unittest.TestCase):
             live_writer._poll(self.db, 100, 6, None, rolling=True, scoring=scoring, report_status=False)
             process.assert_not_called()
 
+    def test_new_research_lead_reopens_only_one_evidence_failure(self):
+        scoring = ScoringRun(datetime(2026, 12, 12, tzinfo=UTC).timestamp(), Path("unused.json"))
+        now = scoring.starts_at + DAY_SECONDS
+        post, rejected, legacy = [candidate(str(post_id)) for post_id in range(3)]
+        post.suggested_source_links_with_counts = [{"url": "https://example.org/first", "count": 1}]
+        with self.db:
+            self.db.execute("INSERT INTO run VALUES (1)")
+            self.db.executemany("""
+                INSERT INTO posts (post_id, phase, outcome, research_started, research_leads)
+                VALUES (?, 'skipped', ?, ?, ?)
+                """, [("1", "claim_opinion_nonpositive", now - 60, "[]"),
+                      ("2", "no_verified_source", now - 60, None)])
+        with (
+            patch.object(ScoringRun, "grant_hold", return_value=None),
+            patch("live_writer.time.time", return_value=now),
+            patch("live_writer._remaining_write_quota", return_value=10),
+            patch("live_writer.get_posts_eligible_for_notes", return_value=[post, rejected, legacy]),
+            patch("live_writer._process", return_value=False) as process,
+        ):
+            live_writer._poll(self.db, 100, 8, None, rolling=True, scoring=scoring, report_status=False)
+            process.assert_called_once_with(self.db, post, max_age_seconds=8 * 3600, cutoff=None, evaluate=True)
+            with self.db:
+                self.db.execute("""
+                    UPDATE posts SET phase='skipped', outcome='no_verified_source', model_cost_ticks=12
+                    WHERE post_id='0'
+                    """)
+            process.reset_mock()
+            post.suggested_source_links_with_counts[0]["count"] = 4
+            rejected.note_request_suggestions = [{"suggestion": "Read the newly published public record."}]
+            live_writer._poll(self.db, 100, 8, None, rolling=True, scoring=scoring, report_status=False)
+            process.assert_not_called()
+            self.assertEqual(self.db.execute("SELECT research_leads FROM posts WHERE post_id='2'").fetchone(), ("[]",))
+
+            post.suggested_source_links_with_counts.append({"url": "https://example.org/new-record", "count": 1})
+            live_writer._poll(self.db, 100, 8, None, rolling=True, scoring=scoring, report_status=False)
+            process.assert_called_once_with(self.db, post, max_age_seconds=8 * 3600, cutoff=None, evaluate=True)
+            self.assertEqual(self.db.execute("""
+                SELECT previous_research_started, previous_model_cost_ticks, model_cost_ticks
+                FROM posts WHERE post_id='0'
+                """).fetchone(), (now, 12, None))
+
+            with self.db:
+                self.db.execute("UPDATE posts SET phase='skipped' WHERE post_id='0'")
+            process.reset_mock()
+            post.note_request_suggestions = [{"suggestion": "The original record was updated."}]
+            live_writer._poll(self.db, 100, 8, None, rolling=True, scoring=scoring, report_status=False)
+            process.assert_not_called()
+
     def test_scoring_records_a_nonpositive_evaluation_without_publishing(self):
         self.assertTrue(live_writer._reserve(self.db, "100", 8, None))
         post = candidate()

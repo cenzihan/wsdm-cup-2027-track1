@@ -1,6 +1,7 @@
 import json
 import os
 import re
+from hashlib import sha256
 from urllib.parse import urlsplit
 
 from data_models import (
@@ -137,7 +138,25 @@ def _suggested_source_links(post_with_context: PostWithContext) -> tuple[list[st
                 x_links.append(f"https://x.com/i/web/status/{match[1]}")
         else:
             web_links.append(url)
-    return list(dict.fromkeys(x_links)), list(dict.fromkeys(web_links))
+    own_links = post_with_context.post.external_links
+    web_limit = 1 if own_links else 2
+    public_leads = [url for url in dict.fromkeys(web_links) if url not in own_links]
+    return list(dict.fromkeys(x_links)), public_leads[:web_limit]
+
+
+def _note_request_hints(post_with_context: PostWithContext) -> list[str]:
+    hints = [
+        text.strip()[:240]
+        for request in post_with_context.note_request_suggestions[:6]
+        if isinstance(text := request.get("suggestion"), str) and text.strip()
+    ]
+    return list(dict.fromkeys(hints))[:3]
+
+
+def research_lead_keys(post_with_context: PostWithContext) -> set[str]:
+    x_links, web_links = _suggested_source_links(post_with_context)
+    hints = [" ".join(hint.split()).casefold() for hint in _note_request_hints(post_with_context)]
+    return {sha256(lead.encode("utf-8")).hexdigest() for lead in (*x_links, *web_links, *hints)}
 
 
 def research_post_and_write_note(
@@ -193,15 +212,11 @@ def research_post_and_write_note(
                             "for a claim explicitly present in the original post's text. Rely on external evidence for the facts.\n"
                         )
                     media_input = f"{media_role}_{media_input}"
-            hints = [
-                text.strip()[:240]
-                for request in post_with_context.note_request_suggestions[:6]
-                if isinstance(text := request.get("suggestion"), str) and text.strip()
-            ]
+            hints = _note_request_hints(post_with_context)
             if hints:
                 post_with_context_description += (
                     "Unverified note-request explanations for search discovery only:\n"
-                    + json.dumps(list(dict.fromkeys(hints))[:3], ensure_ascii=False)
+                    + json.dumps(hints, ensure_ascii=False)
                     + "\n"
                 )
             linked_passages = {
@@ -215,9 +230,8 @@ def research_post_and_write_note(
                     + json.dumps(linked_passages, ensure_ascii=False)
                     + "\n"
                 )
-            suggested_pages = [url for url in suggested_web_links if url not in post.external_links]
             suggested_passages = {
-                url: passages for url in suggested_pages[:1 if post.external_links else 2]
+                url: passages for url in suggested_web_links
                 if (passages := citation_passages(url, post.text))
             }
             if suggested_passages:
