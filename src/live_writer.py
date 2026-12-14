@@ -306,22 +306,20 @@ def _feed_growth(db: sqlite3.Connection, posts: list[PostWithContext]) -> dict[s
 def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_limit: int | None,
           *, allow_recent_startup: bool = False, rolling: bool = False,
           research_since: float | None = None, research_total: int | None = None,
-          cutoff: float | None = None, reconcile: bool = True, submissions_per_day: int | None = None,
-          resume_after_unconfirmed: bool = False, scoring: ScoringRun | None = None) -> None:
-    if reconcile:
-        _sync_status(db, resume_after_unconfirmed=resume_after_unconfirmed)
+          cutoff: float | None = None, report_status: bool = True, submissions_per_day: int | None = None,
+          scoring: ScoringRun | None = None) -> None:
     now = time.time()
     below_weekly_target = False
     if scoring is not None:
         week = scoring.week_index(now)
         hold = scoring.grant_hold(db, now)
         submissions_per_day = scoring.publication_cap
-        if week is not None or reconcile:
+        if week is not None or report_status:
             weeks = scoring.totals(db)
             if week is not None:
                 week_count = weeks[week]["submitted"]
                 below_weekly_target = week_count < WEEKLY_TARGET
-            if reconcile:
+            if report_status:
                 _log("scoring_progress", week=week + 1 if week is not None else None,
                      weekly_target=WEEKLY_TARGET, weeks_at_target=sum(w["submitted"] >= WEEKLY_TARGET for w in weeks),
                      weeks=weeks, publication_cap=submissions_per_day,
@@ -336,7 +334,7 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
             or (submission_limit is not None and used >= submission_limit)
             or (research_total is not None and session >= research_total)
             or (cutoff is not None and now >= cutoff)):
-        if reconcile:
+        if report_status:
             _log("ratings_only", publication_slots_used=used, research_used=researched,
                  session_research=session if research_total else None)
         return
@@ -400,7 +398,7 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
         )]
     x_slots = _remaining_write_quota() if scoring and candidates else None
     if x_slots == 0:
-        if reconcile:
+        if report_status:
             _log("x_quota_hold", remaining_quota=x_slots)
         return
     candidates.sort(key=lambda item: (late_age_limits.get(item.post.post_id, _FRESHNESS_SECONDS) <= _REQUESTED_RESEARCH_SECONDS,
@@ -504,14 +502,17 @@ def run_live(*, size: int, interval: int, research_limit: int, submission_limit:
              research_model=research_model, draft_model=draft_model)
         last_sync = float("-inf")
         while True:
+            operation = "sync_notes"
             try:
-                reconcile = time.monotonic() - last_sync >= _STATUS_INTERVAL
+                report_status = time.monotonic() - last_sync >= _STATUS_INTERVAL
+                if report_status:
+                    _sync_status(db, resume_after_unconfirmed=resume_after_unconfirmed)
+                    last_sync = time.monotonic()
+                operation = "process_feed"
                 _poll(db, size, research_limit, submission_limit, allow_recent_startup=allow_recent_startup,
                       rolling=rolling, research_since=research_since, research_total=research_total,
-                      cutoff=cutoff, reconcile=reconcile, submissions_per_day=submissions_per_day,
-                      resume_after_unconfirmed=resume_after_unconfirmed, scoring=scoring)
-                if reconcile:
-                    last_sync = time.monotonic()
+                      cutoff=cutoff, report_status=report_status, submissions_per_day=submissions_per_day,
+                      scoring=scoring)
             except (subprocess.SubprocessError, RuntimeError, ValueError, OSError, sqlite3.OperationalError) as error:
-                _log("poll_retry", error_type=type(error).__name__)
+                _log("poll_retry", operation=operation, error_type=type(error).__name__)
             time.sleep(interval)

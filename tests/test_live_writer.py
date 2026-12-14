@@ -70,16 +70,28 @@ class LiveWriterTest(unittest.TestCase):
                 VALUES ('old', 'submitted', 99, 100)
                 """)
         with (
-            patch("live_writer._sync_status") as sync,
             patch("live_writer.get_posts_eligible_for_notes", return_value=[]) as feed,
             patch("live_writer.time.time", side_effect=[200, 201, DAY_SECONDS + 101, DAY_SECONDS + 101]),
         ):
             live_writer._poll(self.db, 100, 1, None, rolling=True, submissions_per_day=2)
             live_writer._poll(self.db, 100, 2, None, rolling=True, submissions_per_day=1)
-            self.assertEqual(sync.call_count, 2)
             feed.assert_not_called()
             live_writer._poll(self.db, 100, 1, None, rolling=True, submissions_per_day=1)
             feed.assert_called_once_with(max_results=100, test_mode=False, pages=1)
+
+    def test_feed_failure_does_not_repeat_a_successful_note_sync(self):
+        with (
+            TemporaryDirectory() as state_dir,
+            patch.dict("os.environ", {"LOCALAPPDATA": state_dir}),
+            patch("live_writer._sync_status") as sync,
+            patch("live_writer.get_posts_eligible_for_notes", side_effect=[OSError, [], []]) as feed,
+            patch("live_writer.time.monotonic", side_effect=[0, 1, 61, 601, 602]),
+            patch("live_writer.time.sleep", side_effect=[None, None, KeyboardInterrupt]),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            live_writer.run_live(size=100, interval=60, research_limit=5, submission_limit=None)
+        self.assertEqual(sync.call_count, 2)
+        self.assertEqual(feed.call_count, 3)
 
     def test_scoring_does_not_research_without_x_write_quota(self):
         scoring = ScoringRun(datetime(2026, 12, 12, tzinfo=UTC).timestamp(), Path("unused.json"))
@@ -88,13 +100,11 @@ class LiveWriterTest(unittest.TestCase):
         with (
             patch.object(ScoringRun, "grant_hold", return_value=None),
             patch("live_writer.time.time", return_value=scoring.starts_at + 1),
-            patch("live_writer._sync_status") as sync,
             patch("live_writer._remaining_write_quota", return_value=0) as quota,
             patch("live_writer.get_posts_eligible_for_notes", return_value=[candidate()]),
             patch("live_writer._process") as process,
         ):
             live_writer._poll(self.db, 100, 5, None, rolling=True, scoring=scoring)
-        sync.assert_called_once()
         quota.assert_called_once()
         process.assert_not_called()
 
@@ -108,7 +118,7 @@ class LiveWriterTest(unittest.TestCase):
             patch("live_writer.get_posts_eligible_for_notes", return_value=[]),
             patch("live_writer._remaining_write_quota") as quota,
         ):
-            live_writer._poll(self.db, 100, 5, None, rolling=True, scoring=scoring, reconcile=False)
+            live_writer._poll(self.db, 100, 5, None, rolling=True, scoring=scoring, report_status=False)
         quota.assert_not_called()
 
     def test_weekly_pace_does_not_cap_an_active_day(self):
@@ -126,7 +136,7 @@ class LiveWriterTest(unittest.TestCase):
             patch("live_writer.get_posts_eligible_for_notes", return_value=[item]),
             patch("live_writer._process", return_value=True) as process,
         ):
-            live_writer._poll(self.db, 100, 5, None, rolling=True, scoring=scoring, reconcile=False)
+            live_writer._poll(self.db, 100, 5, None, rolling=True, scoring=scoring, report_status=False)
             process.assert_called_once_with(self.db, item, max_age_seconds=8 * 3600, cutoff=None, evaluate=True)
 
     def test_scoring_counts_an_uncertain_write_against_the_current_x_quota(self):
@@ -140,7 +150,7 @@ class LiveWriterTest(unittest.TestCase):
             patch("live_writer.get_posts_eligible_for_notes", return_value=[candidate("100"), candidate("200")]),
             patch("live_writer._process", return_value=True) as process,
         ):
-            live_writer._poll(self.db, 100, 5, None, rolling=True, scoring=scoring, reconcile=False)
+            live_writer._poll(self.db, 100, 5, None, rolling=True, scoring=scoring, report_status=False)
         process.assert_called_once()
         self.assertTrue(process.call_args.kwargs["evaluate"])
 
@@ -162,10 +172,10 @@ class LiveWriterTest(unittest.TestCase):
             patch("live_writer._feed_growth", return_value=growth),
             patch("live_writer._process", return_value=False) as process,
         ):
-            live_writer._poll(self.db, 100, 10, None, rolling=True, scoring=scoring, reconcile=False)
+            live_writer._poll(self.db, 100, 10, None, rolling=True, scoring=scoring, report_status=False)
             process.assert_called_once_with(self.db, fresh, max_age_seconds=8 * 3600, cutoff=None, evaluate=True)
             process.reset_mock()
-            live_writer._poll(self.db, 100, 10, None, rolling=True, scoring=scoring, reconcile=False)
+            live_writer._poll(self.db, 100, 10, None, rolling=True, scoring=scoring, report_status=False)
             process.assert_called_once_with(self.db, active, max_age_seconds=12 * 3600, cutoff=None, evaluate=True)
 
     def test_requested_older_posts_need_recent_growth_and_still_require_evaluation(self):
@@ -186,7 +196,7 @@ class LiveWriterTest(unittest.TestCase):
             patch("live_writer._feed_growth", return_value=growth),
             patch("live_writer._process", return_value=False) as process,
         ):
-            live_writer._poll(self.db, 100, 10, None, rolling=True, scoring=scoring, reconcile=False)
+            live_writer._poll(self.db, 100, 10, None, rolling=True, scoring=scoring, report_status=False)
             self.assertEqual([call.args[1] for call in process.call_args_list], [requested, older])
             self.assertEqual([call.kwargs for call in process.call_args_list], [
                 {"max_age_seconds": 18 * 3600, "cutoff": None, "evaluate": True},
@@ -208,7 +218,7 @@ class LiveWriterTest(unittest.TestCase):
             patch("live_writer._feed_growth", return_value={"0": 1000, "1": 999, "2": 10000}),
             patch("live_writer._process", return_value=False) as process,
         ):
-            live_writer._poll(self.db, 100, 10, None, rolling=True, scoring=scoring, reconcile=False)
+            live_writer._poll(self.db, 100, 10, None, rolling=True, scoring=scoring, report_status=False)
             process.assert_called_once_with(self.db, active, max_age_seconds=24 * 3600, cutoff=None, evaluate=True)
 
     def test_recent_video_evidence_failure_can_retry_once_with_a_preview(self):
@@ -233,10 +243,10 @@ class LiveWriterTest(unittest.TestCase):
             patch("live_writer.get_posts_eligible_for_notes", return_value=[retry, rejected, unresolved, fresh]),
             patch("live_writer._process", return_value=False) as process,
         ):
-            live_writer._poll(self.db, 100, 5, None, rolling=True, scoring=scoring, reconcile=False)
+            live_writer._poll(self.db, 100, 5, None, rolling=True, scoring=scoring, report_status=False)
             process.assert_called_once_with(self.db, fresh, max_age_seconds=8 * 3600, cutoff=None, evaluate=True)
             process.reset_mock()
-            live_writer._poll(self.db, 100, 5, None, rolling=True, scoring=scoring, reconcile=False)
+            live_writer._poll(self.db, 100, 5, None, rolling=True, scoring=scoring, report_status=False)
             process.assert_called_once_with(self.db, retry, max_age_seconds=8 * 3600, cutoff=None, evaluate=True)
             self.assertEqual(live_writer._usage(self.db, window_start=now - 60, research_since=now)[::2], (5, 2))
             self.assertEqual(self.db.execute("""
@@ -246,7 +256,7 @@ class LiveWriterTest(unittest.TestCase):
             with self.db:
                 self.db.execute("UPDATE posts SET phase='skipped' WHERE post_id='0'")
             process.reset_mock()
-            live_writer._poll(self.db, 100, 6, None, rolling=True, scoring=scoring, reconcile=False)
+            live_writer._poll(self.db, 100, 6, None, rolling=True, scoring=scoring, report_status=False)
             process.assert_not_called()
 
     def test_scoring_records_a_nonpositive_evaluation_without_publishing(self):
