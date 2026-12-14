@@ -33,6 +33,54 @@ class LiveWriterTest(unittest.TestCase):
         )
         live_writer._initialize(self.db)
 
+    def test_astra_separates_research_but_shares_the_publication_cap_and_deduplication(self):
+        scoring = ScoringRun(0, Path("unused.json"), model_backend="openai-verified")
+        with self.db:
+            self.db.execute("""
+                INSERT INTO posts (post_id, phase, research_started, submit_started)
+                VALUES ('legacy', 'submitted', 101, 102)
+            """)
+            self.db.execute("""
+                INSERT INTO posts (post_id, phase, research_started, model_backend,
+                                   previous_research_started, previous_model_backend)
+                VALUES ('retry', 'skipped', 130, 'openai-verified', 100, 'xai-verified')
+            """)
+        with patch.object(ScoringRun, "grant_hold", return_value=None), patch("live_writer.time.time", return_value=200):
+            def reserve(key, cap):
+                return live_writer._reserve(self.db, key, 2, None, rolling=True, scoring=scoring, submissions_per_day=cap)
+            self.assertFalse(reserve("legacy", 2))
+            self.assertFalse(reserve("new", 1))
+            self.assertTrue(reserve("new", 2))
+            self.assertFalse(reserve("extra", 2))
+            self.assertEqual(live_writer._usage(self.db, window_start=0, research_since=0, scoring=scoring), (2, 2, 4))
+
+    def test_requested_backlog_requires_a_lead_after_24_hours_and_keeps_gates(self):
+        scoring = ScoringRun(datetime(2026, 12, 12, tzinfo=UTC).timestamp(), Path("unused.json"),
+                             model_backend="openai-verified")
+        recent, linked, quiet, stale, sensitive, seen = [candidate(str(i)) for i in range(6)]
+        for item, hours in zip([recent, linked, quiet, stale, sensitive, seen], [19, 29, 30, 40, 10, 16], strict=True):
+            item.post.created_at -= timedelta(hours=hours)
+            item.note_request_suggestions = [{"suggestion": "Check the announcement."}]
+        for item in (linked, stale):
+            item.suggested_source_links_with_counts = [{"url": "https://example.org", "count": "1"}]
+        sensitive.post.possibly_sensitive = True
+        with self.db:
+            self.db.execute("INSERT INTO run VALUES (1)")
+            self.db.execute("INSERT INTO posts(post_id,phase) VALUES ('5','submitting')")
+        with (
+            patch.object(ScoringRun, "grant_hold", return_value=None),
+            patch("live_writer.time.time", return_value=scoring.starts_at + DAY_SECONDS),
+            patch("live_writer._remaining_write_quota", return_value=10),
+            patch("live_writer.get_posts_eligible_for_notes", return_value=[recent, linked, quiet, stale, sensitive, seen]),
+            patch("live_writer._process", return_value=False) as process,
+        ):
+            live_writer._poll(self.db, 100, 10, None, rolling=True, scoring=scoring, report_status=False)
+            self.assertEqual({call.args[1].post.post_id for call in process.call_args_list}, {"0", "1"})
+            self.assertTrue(all(call.kwargs["evaluate"] for call in process.call_args_list))
+            process.reset_mock()
+            live_writer._poll(self.db, 100, 10, None, rolling=True, scoring=scoring, report_status=False)
+            process.assert_not_called()
+
     def test_rolling_research_reopens_without_erasing_old_attempts(self):
         with self.db:
             self.db.execute("INSERT INTO posts (post_id, phase, research_started) VALUES ('old', 'skipped', 100)")

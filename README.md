@@ -277,6 +277,8 @@ On Windows, run the launcher with the existing xurl login and an OpenAI project 
 
 The launcher uses a separate Astra grant record at `%LOCALAPPDATA%\WSDM-Track1\astra-scoring-grants.json`. Set `model_backend` to `openai-verified`. Record the actual OpenAI and X gift balances as `openai_gift_usd` and `x_gift_usd` and their verification timestamp as `verified_at`. A gift-only record uses `scoring_grants_confirmed: true`, `auto_top_up_off: true` and zeros for `openai_prepaid_usd`, `openai_postpaid_limit_usd` and `x_prepaid_usd`. Choose `grants_expire_at` based on the confirmed expiry of those balances. While verification is pending, the writer can reconcile X ratings and reports a funding hold before researching any posts.
 
+The Astra rolling research limit counts Astra attempts, including retries. Submission limits and post deduplication still apply across the entire X account. Below the weekly target, when the fresh, active and retry queues are empty, the writer can check previously unseen contest posts with note requests up to 24 hours old, or up to 36 hours with a source lead. The request only guides discovery. Every draft must pass the same source verification and positive X evaluation.
+
 Astra counts input tokens before generation, bounds search calls and output, and accounts for text and search charges. Its local planning allowance is $2 per research attempt, with conservative token estimates for incomplete usage. Confirm the provider's funding and spending limit alongside this local guard. [Astra model and API pricing](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
 
 #### A.3 Do a dry run

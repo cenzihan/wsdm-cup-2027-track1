@@ -170,15 +170,18 @@ def _submission_problem(error: Exception) -> dict:
 
 
 def _usage(db: sqlite3.Connection, *, window_start: float | None,
-           research_since: float | None) -> tuple[int, int, int]:
+           research_since: float | None, scoring: ScoringRun | None = None) -> tuple[int, int, int]:
+    # Only the research allowance is provider-specific. Publication limits remain account-wide.
+    backend = scoring.model_backend if scoring and scoring.model_backend == "openai-verified" else None
     return db.execute("""
-        SELECT COUNT(CASE WHEN research_started >= :window THEN 1 END)
-            + COUNT(CASE WHEN previous_research_started >= :window THEN 1 END),
+        SELECT COUNT(CASE WHEN research_started >= :window AND (:backend IS NULL OR model_backend=:backend) THEN 1 END)
+            + COUNT(CASE WHEN previous_research_started >= :window
+                         AND (:backend IS NULL OR previous_model_backend=:backend) THEN 1 END),
             COUNT(CASE WHEN phase IN ('submitted', 'submitting', 'researching') THEN 1 END),
             COUNT(CASE WHEN research_started >= :since THEN 1 END)
             + COUNT(CASE WHEN previous_research_started >= :since THEN 1 END)
         FROM posts
-        """, {"window": window_start or 0, "since": research_since or 0}).fetchone()
+        """, {"window": window_start or 0, "since": research_since or 0, "backend": backend}).fetchone()
 
 
 def _daily_publications(db: sqlite3.Connection, now: float) -> int:
@@ -198,7 +201,7 @@ def _reserve(db: sqlite3.Connection, post_id: str, research_limit: int, submissi
         db.execute("BEGIN IMMEDIATE")
         now = time.time()
         researched, used, session_researched = _usage(
-            db, window_start=now - _DAY_SECONDS if rolling else None, research_since=research_since)
+            db, window_start=now - _DAY_SECONDS if rolling else None, research_since=research_since, scoring=scoring)
         if (researched >= research_limit or (submission_limit is not None and used >= submission_limit)
                 or (research_total is not None and session_researched >= research_total)
                 or (cutoff is not None and now >= cutoff)
@@ -344,7 +347,7 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
         if hold:
             return
     researched, used, session = _usage(db, window_start=now - _DAY_SECONDS if rolling else None,
-                                      research_since=research_since)
+                                      research_since=research_since, scoring=scoring)
     if (researched >= research_limit
             or (submissions_per_day is not None and _daily_publications(db, now) >= submissions_per_day)
             or (submission_limit is not None and used >= submission_limit)
@@ -367,7 +370,7 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
         _log("initial_feed", candidate_count=len(posts))
         return
 
-    fresh, late = [], []
+    fresh, late, requested = [], [], []
     late_age_limits: dict[str, int] = {}
     filtered = {"sensitive": 0, "stale": 0, "no_claim_material": 0}
     for item in posts:
@@ -388,13 +391,23 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
                 age_limit = _HIGH_DEMAND_RESEARCH_SECONDS
             elif age <= _ACTIVE_RESEARCH_SECONDS and impressions_per_minute >= _ACTIVE_IMPRESSIONS_PER_MINUTE:
                 age_limit = _ACTIVE_RESEARCH_SECONDS
+        # Only use this queue after fresh and rapidly growing posts. Requests are leads, never evidence.
+        requested_backlog = (below_weekly_target and _FRESHNESS_SECONDS < age <= _HIGH_DEMAND_RESEARCH_SECONDS
+                             and age_limit == _FRESHNESS_SECONDS and item.note_request_suggestions
+                             and (item.suggested_source_links_with_counts or item.post.external_links
+                                  or age <= _ACTIVE_RESEARCH_SECONDS))
+        if requested_backlog:
+            age_limit = _HIGH_DEMAND_RESEARCH_SECONDS if age > _ACTIVE_RESEARCH_SECONDS else _ACTIVE_RESEARCH_SECONDS
         if not 0 <= age <= age_limit:
             filtered["stale"] += 1
             continue
         if not item.post.media and not any(c.isalnum() for c in _LINK_OR_HANDLE.sub("", item.post.text)):
             filtered["no_claim_material"] += 1
             continue
-        if age_limit == _FRESHNESS_SECONDS:
+        if requested_backlog:
+            requested.append(item)
+            late_age_limits[item.post.post_id] = age_limit
+        elif age_limit == _FRESHNESS_SECONDS:
             fresh.append(item)
         else:
             late.append(item)
@@ -433,6 +446,12 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
         candidates = [item for item in fresh if item.post.post_id in eligible and any(
             media.media_type in {"video", "animated_gif"} and media.preview_image_url for media in item.post.media
         )]
+    preview_count = len(candidates) if retry_with_preview else 0
+    requested_count = 0
+    if not candidates and requested:
+        candidates = [item for item in requested if item.post.post_id not in phases]
+        retry_with_preview = False
+        requested_count = len(candidates)
     x_slots = _remaining_write_quota() if scoring and candidates else None
     if x_slots == 0:
         if report_status:
@@ -462,11 +481,11 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
     counts = dict(db.execute("SELECT phase, COUNT(*) FROM posts GROUP BY phase"))
     now = time.time()
     researched, used, session = _usage(db, window_start=now - _DAY_SECONDS if rolling else None,
-                                      research_since=research_since)
+                                      research_since=research_since, scoring=scoring)
     _log("poll", candidate_count=len(posts), fresh_candidates=len(new), late_candidates=len(fallback),
          high_demand_late_candidates=sum(late_age_limits[item.post.post_id] > _REQUESTED_RESEARCH_SECONDS
                                          for item in fallback),
-         preview_retry_candidates=len(candidates) if retry_with_preview else 0,
+         preview_retry_candidates=preview_count, requested_backlog_candidates=requested_count,
          new_lead_retry_candidates=len(new_lead_retries),
          checked=attempts, filtered=filtered,
          counts=counts, research_used=researched, research_limit=research_limit, publication_slots_used=used,
