@@ -233,6 +233,29 @@ class VerifiedGrokWriterTest(unittest.TestCase):
             if not expected:
                 self.assertEqual(result.reason_code, "no_independent_corroboration")
 
+    def test_primary_keeps_distinct_verified_detail_but_never_a_duplicate(self):
+        primary = self.research["sources"][0]
+        report = dict(primary, kind="independent_reporting", publisher="Campus News",
+                      url="https://example.net/news", basis="Confirmed with registration staff",
+                      excerpt="Registration staff confirmed the extension covers all summer applicants.")
+        for other, expected in ((report, 2), (dict(report, publisher="Registrar"), 1),
+                                (dict(report, url=self.url), 1), (dict(report, excerpt=self.excerpt), 1)):
+            with (
+                self.subTest(other=other),
+                patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
+                patch("note_writer.verified_writer.get_grok_verified_json", side_effect=[
+                    (json.dumps(dict(self.research, sources=[primary, other])), 1, True),
+                    (json.dumps(self.draft), 2, False), (json.dumps(self.draft), 3, False)]) as api,
+                patch("note_writer.verified_writer.verify_quotation", side_effect=lambda url, *a, **kw: url),
+                patch("note_writer.verified_writer.returns_http_200", return_value=True),
+            ):
+                result = research_post_and_write_note(self.post, review_draft=True)
+                self.assertEqual(result.evidence_count, expected)
+                self.assertEqual(result.note.note_text.splitlines()[1:], [self.url, report["url"]][:expected])
+                self.assertEqual(api.call_count, 3)
+                if expected == 2:
+                    self.assertIn(report["excerpt"], api.call_args_list[-1].args[0])
+
     def test_second_search_can_corroborate_verified_reporting(self):
         initial_source = self.research["sources"][0]
         initial_source.update(kind="independent_reporting", publisher="Campus Chronicle", basis="Original campus reporting")

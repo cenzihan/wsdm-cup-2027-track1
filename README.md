@@ -268,6 +268,8 @@ work interrupted by a restart, use a $0.55 estimate. The writer holds a $5 reser
 
 Set `NOTE_WRITER_BACKEND=openai-verified` and supply an OpenAI project key as `OPENAI_API_KEY`. Pin `OPENAI_ORG_ID` to the organization that received the grant and record that same ID in the private grant file as `openai_organization`. Each request explicitly selects that organization. Verify the remaining promotional balance in [Credit grants](https://platform.openai.com/settings/organization/billing/credit-grants) before enabling scoring. The original award amount may have been used by other projects.
 
+Drafting preserves material dates, units, denominators and scope when supported by the checked excerpts. A responsible primary record can suffice. If the search already returned a second relevant source, the writer checks for a distinct publisher, host and passage before retaining it alongside the primary record. The editor checks the contribution of each source. Without a primary record the writer still requires two independent accounts.
+
 The writer calls `gpt-6.3-astra` with web search for research and tools disabled for drafting and review. The same local citation checks, X pre-evaluation and duplicate prevention apply. Keep one scoring worker for the enrolled X account.
 
 On Windows, run the launcher with the existing xurl login and an OpenAI project key in the environment. The launcher also supports a locally encrypted credential at `%LOCALAPPDATA%\WSDM-Track1\astra-api-key.dpapi`.
