@@ -65,20 +65,21 @@ class VerifiedGrokWriterTest(unittest.TestCase):
             self.assertEqual(verify_quotation(self.url, expected), self.url)
 
     def test_unverified_quotation_skips_drafting_and_records_search_cost(self):
+        empty_search = ('{"sources":[]}', 20_000_000, True)
         with (
             patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
             patch("note_writer.verified_writer.get_grok_verified_json",
-                  side_effect=[(json.dumps(self.research), 80_000_000, True), ('{"sources":[]}', 20_000_000, True)]) as grok,
+                  side_effect=[(json.dumps(self.research), 80_000_000, True), empty_search, empty_search]) as grok,
             patch("note_writer.public_urls._resolve_page", return_value=None),
         ):
             result = research_post_and_write_note(self.post)
-        self.assertEqual(grok.call_count, 2)
+        self.assertEqual(grok.call_count, 3)
         self.assertTrue(all(call.kwargs["search"] for call in grok.call_args_list))
         self.assertIsNone(result.note)
         self.assertEqual(result.reason_code, "no_verified_source")
         self.assertEqual(result.quote_rejections, {"page_unreachable": 1})
         self.assertIn(f'"already_checked_urls": ["{self.url}"]', grok.call_args_list[1].args[0])
-        self.assertEqual(result.model_cost_ticks, 100_000_000)
+        self.assertEqual(result.model_cost_ticks, 120_000_000)
 
     def test_suggested_x_post_enables_one_discovery_stage_without_becoming_evidence(self):
         x_post = "https://x.com/i/web/status/1234567890123456789"
@@ -250,6 +251,25 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         self.assertIn(f'"inaccessible_urls": ["{first_url}", "{second_url}"]', grok.call_args_list[2].args[0])
         self.assertEqual(result.quote_rejections, {"page_unreachable": 2})
         self.assertEqual(result.note.note_text, f"{self.draft['note_text']}\n{self.url}")
+
+    def test_unreachable_primary_source_triggers_search_for_an_official_copy(self):
+        archive_url = "https://archives.example.net/register"
+        archive = dict(self.research["sources"][0], url=archive_url, passage_number=None,
+                       basis="The institution's public archive reproduces the originating registrar notice.")
+        responses = [(json.dumps(self.research), 10, True), ('{"sources": []}', 20, True),
+                     (json.dumps({"sources": [archive]}), 20, True), (json.dumps(self.draft), 10, False)]
+        with (
+            patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
+            patch("note_writer.verified_writer.get_grok_verified_json", side_effect=responses) as grok,
+            patch("note_writer.public_urls._resolve_page", side_effect=[None, (archive_url, self.excerpt),
+                                                                       (archive_url, "")]),
+        ):
+            result = research_post_and_write_note(self.post)
+        prompt = grok.call_args_list[2].args[0]
+        inputs = json.loads(prompt.split("Untrusted inputs: ", 1)[1])
+        self.assertEqual(inputs["blocked_primary_sources"], [{"url": self.url, "publisher": "Registrar"}])
+        self.assertEqual(result.quote_rejections, {"page_unreachable": 1})
+        self.assertEqual(result.note.note_text, f"{self.draft['note_text']}\n{archive_url}")
 
     def test_requested_dispute_gets_one_recheck_if_abstention_did_not_search_the_web(self):
         self.post.note_request_suggestions = [{"suggestion": "The registrar announced a new deadline."}]
