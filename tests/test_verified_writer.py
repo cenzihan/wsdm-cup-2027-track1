@@ -167,6 +167,27 @@ class VerifiedGrokWriterTest(unittest.TestCase):
         self.assertIn(new_source["url"], result.note.note_text)
         self.assertEqual(result.model_cost_ticks, 140_000_000)
 
+    def test_quoted_photo_is_visible_for_research_but_claim_must_be_in_original_post(self):
+        photo_url = "https://pbs.twimg.com/media/context.jpg"
+        quoted_claim = "The application deadline was July 12."
+        self.post.quoted_post = Post(post_id="101", author_id="2", created_at=datetime.now(UTC), text=quoted_claim,
+                                     media=[Media(media_type="photo", media_key="quoted", url=photo_url)])
+        response = dict(self.research, claim=quoted_claim)
+        with (
+            patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "xai-verified"}),
+            patch("note_writer.write_note.load_post_photo", return_value=("image/jpeg", b"context")) as load,
+            patch("note_writer.llm_util._make_request", return_value={"output_text": json.dumps(response)}) as http,
+        ):
+            result = research_post_and_write_note(self.post)
+        load.assert_called_once_with(photo_url)
+        http.assert_called_once()
+        content = http.call_args.args[0]["input"][0]["content"]
+        self.assertIn("comes from the quoted post", content[0]["text"])
+        self.assertEqual(content[1]["type"], "input_image")
+        self.assertEqual(result.media_input, "quoted_photo")
+        self.assertEqual(result.reason_code, "claim_not_anchored")
+        self.assertIsNone(result.note)
+
     def test_inconclusive_anchored_claim_gets_one_focused_search(self):
         inconclusive = dict(self.research, decision="NOT ENOUGH EVIDENCE", sources=[])
         responses = [

@@ -146,8 +146,17 @@ def research_post_and_write_note(
             post = post_with_context.post
             image = None
             search_x = "links" if source_links else None
-            if post.media and not post.possibly_sensitive:
-                media = next((m for m in post.media if m.media_type == "photo" and m.url), post.media[0])
+            media_post = post
+            media_role = "original"
+            if not post.media:
+                for role, related_post in (("quoted", post_with_context.quoted_post),
+                                           ("parent", post_with_context.in_reply_to_post)):
+                    if related_post and related_post.media and not related_post.possibly_sensitive:
+                        media_post, media_role = related_post, role
+                        break
+            if media_post.media and not post.possibly_sensitive and not media_post.possibly_sensitive:
+                media = next((item for item in media_post.media if item.media_type == "photo" and item.url),
+                             media_post.media[0])
                 if media.media_type == "photo" and media.url:
                     image = load_post_photo(media.url)
                     media_input = "photo" if image else "photo_unavailable"
@@ -161,13 +170,20 @@ def research_post_and_write_note(
                 if media_input == "video_frames":
                     post_with_context_description += "The supplied image is a contact sheet of sampled frames, with no audio.\n"
                 if media_input in {"video_preview", "video_unavailable"}:
-                    if media.media_type == "video":
+                    if media.media_type == "video" and media_role == "original":
                         search_x = "video"
-                    post_with_context_description += "No local playback or audio from the original clip is available.\n"
+                    post_with_context_description += f"No local playback or audio from the {media_role} post's clip is available.\n"
                     if media_input == "video_preview":
                         post_with_context_description += (
                             "The supplied image is only the X video preview. Use it only to find search terms.\n"
                         )
+                if media_role != "original" and media_input:
+                    if image:
+                        post_with_context_description += (
+                            f"The supplied image comes from the {media_role} post. Use it only to identify search leads "
+                            "for a claim explicitly present in the original post's text. Rely on external evidence for the facts.\n"
+                        )
+                    media_input = f"{media_role}_{media_input}"
             hints = [
                 text.strip()[:240]
                 for request in post_with_context.note_request_suggestions[:6]
