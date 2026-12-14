@@ -13,6 +13,7 @@ DAY_SECONDS = 86_400
 WEEKLY_TARGET = 35
 _WEEK_SECONDS = 7 * DAY_SECONDS
 _WEEKS = 8
+_REQUIRED_WEEKS = 6
 _X_EPOCH_MS = 1288834974657
 _GRANT_CHECK_SECONDS = DAY_SECONDS
 # Keep a reserve for delays in provider usage reporting and reserve one more attempt before it starts.
@@ -60,6 +61,59 @@ class ScoringRun:
     def needed_per_day(self, index: int, week_count: int, now: float) -> int:
         remaining_days = max(1, (self.starts_at + (index + 1) * _WEEK_SECONDS - now) / DAY_SECONDS)
         return math.ceil(max(0, WEEKLY_TARGET - week_count) / remaining_days)
+
+    def _remaining_publications(self, db: sqlite3.Connection, now: float, deadline: float) -> int:
+        # Match the account-wide rolling cap. Unknown times keep a slot occupied.
+        # If the cap was lowered, only the latest releases can free a usable slot.
+        occupied = db.execute("""
+            SELECT COALESCE(submit_started + :day, :deadline) AS reopens
+            FROM posts WHERE phase IN ('submitting', 'submitted')
+                AND (submit_started IS NULL OR submit_started >= :since)
+            ORDER BY reopens DESC LIMIT :cap
+            """, {"day": DAY_SECONDS, "deadline": deadline, "since": now - DAY_SECONDS,
+                  "cap": self.publication_cap}).fetchall()
+
+        def openings(first: float) -> int:
+            return max(0, math.ceil((deadline - first) / DAY_SECONDS))
+
+        free = self.publication_cap - len(occupied)
+        return free * openings(now) + sum(openings(first) for (first,) in occupied)
+
+    def pace(self, db: sqlite3.Connection, now: float, *,
+             weeks: list[dict[str, int]] | None = None) -> dict[str, object]:
+        """Report local capacity and Astra estimates without consulting X or billing."""
+        if weeks is None:
+            weeks = self.totals(db)
+        at_target = sum(w["submitted"] >= WEEKLY_TARGET for w in weeks)
+        index = self.week_index(now)
+        shortfall = needed = maximum = None
+        if index is not None:
+            count = weeks[index]["submitted"]
+            shortfall = max(0, WEEKLY_TARGET - count)
+            needed = self.needed_per_day(index, count, now)
+            deadline = self.starts_at + (index + 1) * _WEEK_SECONDS
+            maximum = count + self._remaining_publications(db, now, deadline)
+
+        attempts, unreported, estimate = db.execute("""
+            SELECT COUNT(*), COUNT(*) - COUNT(cost), COALESCE(SUM(COALESCE(cost, :reserve)), 0)
+            FROM (
+                SELECT model_cost_ticks AS cost FROM posts
+                WHERE model_backend='openai-verified' AND research_started BETWEEN :since AND :now
+                UNION ALL
+                SELECT previous_model_cost_ticks FROM posts
+                WHERE previous_model_backend='openai-verified' AND previous_research_started BETWEEN :since AND :now
+            )
+            """, {"since": now - DAY_SECONDS, "now": now, "reserve": ASTRA_ATTEMPT_RESERVE_TICKS}).fetchone()
+        return {
+            "week": index + 1 if index is not None else None, "weeks": weeks,
+            "weekly_target": WEEKLY_TARGET, "weeks_at_target": at_target,
+            "weeks_needed": max(0, _REQUIRED_WEEKS - at_target),
+            "weekly_shortfall": shortfall, "needed_per_day": needed,
+            "publication_cap": self.publication_cap, "local_weekly_max": maximum,
+            "weekly_target_reachable": maximum >= WEEKLY_TARGET if maximum is not None else None,
+            "astra_attempts_24h": attempts, "astra_unreported_24h": unreported,
+            "astra_estimated_usd_24h": estimate / _USD_TICKS,
+        }
 
     def grant_hold(self, db: sqlite3.Connection, now: float) -> str | None:
         if self.week_index(now) is None:

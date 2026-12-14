@@ -5,11 +5,12 @@ import ipaddress
 import re
 import socket
 import ssl
+from collections.abc import Iterator
 from functools import lru_cache
 from html.parser import HTMLParser
 from itertools import pairwise
 from unicodedata import normalize
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 import requests
 
@@ -33,8 +34,11 @@ def _passage_terms(text: str) -> set[str]:
 
 
 class _PageText(HTMLParser):
-    _hidden = {"script", "style", "template", "noscript", "head"}
-    _blocks = {"article", "blockquote", "br", "div", "h1", "h2", "h3", "li", "p", "section", "td"}
+    _hidden = frozenset({"script", "style", "template", "noscript", "head", "title"})
+    _blocks = frozenset({
+        "article", "blockquote", "br", "dd", "div", "dt", "figcaption", "h1", "h2", "h3",
+        "h4", "h5", "h6", "li", "main", "p", "pre", "section", "td", "th", "tr",
+    })
 
     def __init__(self):
         super().__init__()
@@ -42,6 +46,9 @@ class _PageText(HTMLParser):
         self.hidden: list[str] = []
 
     def handle_starttag(self, tag, attrs):
+        # HTML permits omitting </head> before the body.
+        if self.hidden == ["head"] and (tag == "body" or tag in self._blocks):
+            self.hidden.pop()
         if tag in self._hidden:
             self.hidden.append(tag)
         elif not self.hidden and tag in self._blocks:
@@ -104,7 +111,7 @@ def _url_connection(url: str) -> tuple[str, int, tuple[str, ...], str]:
     path = parts.path or "/"
     if parts.query:
         path += "?" + parts.query
-    return hostname, port, addresses, path
+    return hostname, port, addresses, quote(path, safe="/%?:@!$&'()*+,;=[]")
 
 
 def _get(url: str, *, read_text: bool) -> tuple[int, str | None, str]:
@@ -126,6 +133,7 @@ def _get(url: str, *, read_text: bool) -> tuple[int, str | None, str]:
                             if media_type != "text/plain":
                                 parser = _PageText()
                                 parser.feed(content)
+                                parser.close()
                                 content = "".join(parser.parts)
                         return response.status, response.getheader("Location"), content
                 finally:
@@ -171,6 +179,41 @@ def verify_quotation(url: str, excerpt: str, *, rejections: dict[str, str] | Non
     return None
 
 
+def _passage_candidates(content: str) -> Iterator[str]:
+    pending = ""
+    for block in content.splitlines():
+        passage = " ".join(block.split())
+        if not passage:
+            continue
+        # Keep short labels and adjacent table cells together in page order.
+        if pending and len(comparable_text(passage)) < 30:
+            passage = f"{pending} {passage}".strip()
+        if len(comparable_text(passage)) < 30:
+            pending = passage
+            continue
+        pending = ""
+        if len(passage) <= 450:
+            yield passage
+            continue
+
+        # Slice the original text so punctuation and unspaced scripts survive.
+        # Overlap windows when a single sentence exceeds the quotation limit.
+        start = 0
+        for end in re.finditer(r"""[.!?]["'”’)]*(?=\s)|[。！？][」』”’]*|\Z""", passage):
+            stop = end.end()
+            if stop - start < 30:
+                continue
+            if 0 < len(passage) - stop < 30 and len(passage) - start <= 450:
+                continue
+            while stop - start > 450:
+                cut = passage.rfind(" ", start + 350, start + 451)
+                yield passage[start:cut if cut != -1 else start + 450].strip()
+                boundary = passage.find(" ", start + 250, start + 301)
+                start = boundary + 1 if boundary != -1 else start + 300
+            yield passage[start:stop].strip()
+            start = stop + int(passage.startswith(" ", stop))
+
+
 def citation_passages(url: str, query: str) -> list[str]:
     """Find a few contiguous passages from a reachable public page for source review."""
     page = _resolve_page(url, read_text=True)
@@ -178,15 +221,12 @@ def citation_passages(url: str, query: str) -> list[str]:
         return []
     terms = _passage_terms(comparable_text(query))
     matches = []
-    for block in page[1].splitlines():
-        passage = " ".join(block.split())
-        excerpts = re.split(r"(?<=[.!?])\s+|(?<=[。！？])", passage) if len(passage) > 450 else [passage]
-        for excerpt in excerpts:
-            comparable = comparable_text(excerpt)
-            if 30 <= len(comparable) <= 450:
-                overlap = len(terms.intersection(_passage_terms(comparable)))
-                if overlap:
-                    matches.append((overlap, excerpt))
+    for excerpt in _passage_candidates(page[1]):
+        comparable = comparable_text(excerpt)
+        if 30 <= len(comparable) <= 450:
+            overlap = len(terms.intersection(_passage_terms(comparable)))
+            if overlap:
+                matches.append((overlap, excerpt))
     matches.sort(key=lambda match: match[0], reverse=True)
     return list(dict.fromkeys(excerpt for _, excerpt in matches))[:3]
 

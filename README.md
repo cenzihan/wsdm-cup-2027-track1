@@ -238,10 +238,11 @@ February 5, 2027. See the [official competition rules](https://noteagents.org/).
 
 The writer records X-confirmed submissions and rating changes by week. It reports the average daily
 pace needed to reach 35 for the current week and uses a separate daily publication cap.
+The periodic progress record also shows remaining submissions, achievable volume under the local rolling cap, weeks still needed and estimated Astra usage over the past day. The local maximum assumes enough eligible notes and X quota. It is an upper bound.
 
 During scoring, the writer checks X's remaining publication quota before researching a batch.
 Publication requires verified evidence and a positive draft evaluation score returned by X.
-A missing or nonpositive score skips the draft. Keep both checks in place when the weekly
+Missing scores block publication. A reviewed Astra draft with a nonpositive score may be rewritten once using only its original verified evidence, keeping the same citations. It must pass an independent review and a new positive X evaluation before submission. Every invocation shares the post's original cost allowance. Keep both checks in place when the weekly
 submission target is behind. See the [competition tips](https://noteagents.org/tips.html).
 
 Before enabling research, verify new scoring credits in both billing dashboards, no purchased

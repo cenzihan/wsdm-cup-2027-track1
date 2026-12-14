@@ -372,6 +372,32 @@ class LiveWriterTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT phase, outcome, claim_opinion_score FROM posts").fetchone(),
                          ("skipped", "claim_opinion_nonpositive", -0.1))
 
+    def test_at_most_one_verified_revision_and_only_positive_evaluations_publish(self):
+        for key, first, second, expected in (("10", -0.2, 0.3, True), ("11", 0, 0, False),
+                                              ("12", -1, None, False), ("13", 0.4, None, True)):
+            self.assertTrue(live_writer._reserve(self.db, key, 8, None))
+            source = "https://example.org/register"
+            result = NoteResult(
+                note=ProposedMisleadingNote(post_id=key, note_text="Original\\n" + source, misleading_tags=[]),
+                revision_context="{}", draft_review="kept", evidence_count=1, model_cost_ticks=100,
+            )
+            with (
+                self.subTest(key=key),
+                patch("live_writer.research_post_and_write_note", return_value=result),
+                patch("live_writer._claim_opinion_score", side_effect=[first, second]) as score,
+                patch("live_writer.revise_verified_note", return_value=("Revised\\n" + source, 150)) as edit,
+                patch("live_writer.submit_note", return_value={"data": {"id": "123"}}) as publish,
+            ):
+                self.assertEqual(live_writer._process(self.db, candidate(key), evaluate=True), expected)
+                self.assertEqual(score.call_count, 1 if first > 0 else 2)
+                self.assertEqual(edit.call_count, int(first <= 0))
+                self.assertEqual(publish.call_count, int(expected))
+                if expected:
+                    self.assertEqual(publish.call_args.args[0], score.call_args.args[0])
+                    self.assertFalse(publish.call_args.kwargs["test_mode"])
+                cost = self.db.execute("SELECT model_cost_ticks FROM posts WHERE post_id=?", (key,)).fetchone()[0]
+                self.assertEqual(cost, 100 if first > 0 else 150)
+
     def test_scoring_requires_a_returned_evaluation_before_publishing(self):
         self.assertTrue(live_writer._reserve(self.db, "100", 8, None))
         result = NoteResult(note=ProposedMisleadingNote(post_id="100", note_text="Verified draft", misleading_tags=[]))

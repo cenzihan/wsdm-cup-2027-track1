@@ -257,7 +257,7 @@ def research_post_and_write_note(
         else:
             note_prompt = _get_prompt_for_note_writing(post_with_context_description)
             response = get_grok_search_json_response(note_prompt, NOTE_RESPONSE_SCHEMA)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - isolate a failed research provider or malformed post from the worker
         reason = "research_timeout" if isinstance(e, TimeoutError) else "research_error"
         return NoteResult(post=post_with_context, error=str(e), context_description=post_with_context_description,
                           reason_code=reason, media_input=media_input)
@@ -281,6 +281,7 @@ def research_post_and_write_note(
             misleading_tags=[MisleadingTag(tag) for tag in response["misleading_tags"]],
         ),
         context_description=post_with_context_description,
+        revision_context=response.get("revision_context") if backend == "openai-verified" else None,
         evidence_count=response.get("evidence_count", 0),
         media_input=media_input,
         model_cost_ticks=response.get("model_cost_ticks"),

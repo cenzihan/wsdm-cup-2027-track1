@@ -17,6 +17,7 @@ from cnapi.submit_note import submit_note
 from cnapi.xurl_util import run_xurl
 from data_models import PostWithContext, ProposedMisleadingNote
 from note_writer.openai_responses import ASTRA_MODEL
+from note_writer.verified_writer import revise_verified_note
 from note_writer.write_note import research_lead_keys, research_post_and_write_note
 from scoring import DAY_SECONDS as _DAY_SECONDS
 from scoring import WEEKLY_TARGET, ScoringRun, note_timestamp
@@ -271,6 +272,22 @@ def _process(db: sqlite3.Connection, item: PostWithContext, *, max_age_seconds: 
         if score is None:
             record("skipped", "claim_opinion_unavailable")
             return False
+        if (score <= 0 and result.revision_context and result.model_cost_ticks is not None
+                and result.draft_review in ("kept", "revised") and result.evidence_count):
+            # Reserve the full attempt until the additional usage has been reconciled.
+            with db:
+                db.execute("UPDATE posts SET model_cost_ticks=NULL WHERE post_id=?", (post_id,))
+            revised, total = revise_verified_note(result.revision_context, result.note.note_text, result.model_cost_ticks)
+            with db:
+                db.execute("UPDATE posts SET model_cost_ticks=? WHERE post_id=?", (total, post_id))
+            _log("revision", post_id=post_id, first_score=score, revised=bool(revised), total_cost_ticks=total)
+            elapsed = round(time.monotonic() - start, 1)
+            if revised:
+                result.note = result.note.model_copy(update={"note_text": revised})
+                score = _claim_opinion_score(result.note)
+                if score is None:
+                    record("skipped", "claim_opinion_unavailable")
+                    return False
         with db:
             db.execute("UPDATE posts SET claim_opinion_score=? WHERE post_id=?", (score, post_id))
         _log("claim_opinion", post_id=post_id, score=score)
@@ -339,11 +356,7 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
                 week_count = weeks[week]["submitted"]
                 below_weekly_target = week_count < WEEKLY_TARGET
             if report_status:
-                _log("scoring_progress", week=week + 1 if week is not None else None,
-                     weekly_target=WEEKLY_TARGET, weeks_at_target=sum(w["submitted"] >= WEEKLY_TARGET for w in weeks),
-                     weeks=weeks, publication_cap=submissions_per_day,
-                     needed_per_day=scoring.needed_per_day(week, week_count, now) if week is not None else None,
-                     hold=hold)
+                _log("scoring_progress", hold=hold, **scoring.pace(db, now, weeks=weeks))
         if hold:
             return
     researched, used, session = _usage(db, window_start=now - _DAY_SECONDS if rolling else None,

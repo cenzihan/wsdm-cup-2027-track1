@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from data_models import Post, PostWithContext
 from note_writer.openai_responses import ASTRA_MODEL, AstraResearch
+from note_writer.verified_writer import revise_verified_note
 from note_writer.write_note import research_post_and_write_note
 
 
@@ -63,6 +64,8 @@ class AstraWriterTest(unittest.TestCase):
         verify.assert_called_once_with(url, excerpt, rejections={})
         self.assertEqual(result.note.note_text, f"{draft['note_text']}\n{url}")
         self.assertEqual(result.draft_review, "kept")
+        self.assertIn(excerpt, result.revision_context)
+        self.assertNotIn("revision_context", result.model_dump())
         self.assertGreater(result.model_cost_ticks, 0)
         research_call, draft_call, review_call = [call.args[1] for call in api.call_args_list[1::2]]
         self.assertEqual(research_call["tools"], [{"type": "web_search", "search_context_size": "low"}])
@@ -73,6 +76,37 @@ class AstraWriterTest(unittest.TestCase):
             self.assertTrue(payload["text"]["format"]["strict"])
         self.assertNotIn("tools", draft_call)
         self.assertNotIn("tools", review_call)
+
+    def test_revision_uses_only_verified_inputs_and_preserves_citations(self):
+        original = "The deadline is July 5.\nhttps://example.org/register"
+        alternate = {"verdict": "MATERIAL CORRECTION", "note_text": "Registration closes July 5, not June 5."}
+        inputs = '{"verified_evidence": ["The deadline is July 5."]}'
+        with (
+            patch("note_writer.verified_writer.returns_http_200", return_value=True) as check,
+            patch.object(AstraResearch, "run", autospec=True) as run,
+        ):
+            def edit(writer, prompt, schema, *, search):
+                self.assertFalse(search)
+                self.assertIn(inputs, prompt)
+                writer.spent_ticks += 5
+                return json.dumps(alternate), 5, False
+            run.side_effect = edit
+            note, cost = revise_verified_note(inputs, original, 20)
+            self.assertEqual(note, alternate["note_text"] + "\nhttps://example.org/register")
+            self.assertEqual(cost, 30)
+            self.assertEqual(run.call_count, 2)
+            check.assert_called_once_with("https://example.org/register")
+
+    def test_revision_abstains_on_review_failure_or_unavailable_citation(self):
+        original = "The deadline is July 5.\nhttps://example.org/register"
+        draft = json.dumps({"verdict": "MATERIAL CORRECTION", "note_text": "Registration closes July 5."})
+        rejected = json.dumps({"verdict": "NOT ENOUGH EVIDENCE", "note_text": ""})
+        for review, accessible in ((rejected, True), (draft, False)):
+            with (
+                patch.object(AstraResearch, "run", side_effect=[(draft, 1, False), (review, 1, False)]),
+                patch("note_writer.verified_writer.returns_http_200", return_value=accessible),
+            ):
+                self.assertIsNone(revise_verified_note("{}", original, 0)[0])
 
     def test_astra_declines_generation_when_the_stage_exceeds_its_allowance(self):
         with (
