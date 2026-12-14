@@ -28,7 +28,6 @@ _HIGH_DEMAND_RESEARCH_SECONDS = 36 * 60 * 60
 _RECENT_EXPOSURE_SECONDS = 5 * 60
 _LATE_MIN_IMPRESSIONS_PER_MINUTE = 300
 _ACTIVE_IMPRESSIONS_PER_MINUTE = 1_000
-_HIGH_DEMAND_IMPRESSIONS_PER_MINUTE = 3_000
 _STATUS_INTERVAL = 10 * 60
 _UNCONFIRMED_GRACE_SECONDS = 15 * 60
 _LINK_OR_HANDLE = re.compile(r"https?://\S+|(?<!\w)@[\w]+", re.IGNORECASE)
@@ -368,7 +367,7 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
             elif age <= _LATE_RESEARCH_SECONDS and (item.suggested_source_links_with_counts or item.post.external_links):
                 age_limit = _LATE_RESEARCH_SECONDS
             elif (age <= _HIGH_DEMAND_RESEARCH_SECONDS and item.note_request_suggestions
-                  and impressions_per_minute >= _HIGH_DEMAND_IMPRESSIONS_PER_MINUTE):
+                  and impressions_per_minute >= _ACTIVE_IMPRESSIONS_PER_MINUTE):
                 age_limit = _HIGH_DEMAND_RESEARCH_SECONDS
             elif age <= _ACTIVE_RESEARCH_SECONDS and impressions_per_minute >= _ACTIVE_IMPRESSIONS_PER_MINUTE:
                 age_limit = _ACTIVE_RESEARCH_SECONDS

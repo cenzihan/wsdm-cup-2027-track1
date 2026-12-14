@@ -185,7 +185,7 @@ class LiveWriterTest(unittest.TestCase):
             item.post.created_at -= timedelta(hours=age)
             if item is not unrequested:
                 item.note_request_suggestions = [{"suggestion": "Check the governing record."}]
-        growth = {"0": 300, "1": 299, "2": 7000, "3": 3000, "4": 2999, "5": 15000}
+        growth = {"0": 300, "1": 299, "2": 7000, "3": 1000, "4": 999, "5": 15000}
         with self.db:
             self.db.execute("INSERT INTO run VALUES (1)")
         with (
