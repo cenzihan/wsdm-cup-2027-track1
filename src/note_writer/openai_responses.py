@@ -3,6 +3,7 @@
 import base64
 import os
 import re
+import time
 
 import requests
 
@@ -39,17 +40,22 @@ def _request(url: str, payload: dict, *, session: requests.Session) -> dict:
         raise RuntimeError("OPENAI_API_KEY is required for the Astra writer.")
     headers = {"Authorization": f"Bearer {api_key}", "OpenAI-Organization": astra_organization()}
     stage = "count" if url == f"{_RESPONSE_URL}/input_tokens" else "generate"
-    for attempt in range(2):
+    # Only retry the read-only estimate. Leave time for a broken connection to recover.
+    delays = (0, 2, 8) if stage == "count" else (0,)
+    for attempt, delay in enumerate(delays):
+        if delay:
+            time.sleep(delay)
+        retryable = attempt + 1 < len(delays)
         try:
             response = session.post(url, json=payload, headers=headers,
-                                    timeout=(25, 180), allow_redirects=False)
+                                    timeout=(25, 30 if stage == "count" else 180), allow_redirects=False)
         except (requests.Timeout, requests.ConnectionError) as exc:
-            if not attempt and stage == "count":
+            if retryable:
                 continue
             raise AstraRequestError(stage, type(exc).__name__) from None
         if response.status_code == 200:
             return response.json()
-        if not attempt and stage == "count" and response.status_code in (502, 503, 504):
+        if retryable and response.status_code in (502, 503, 504):
             continue
         raise AstraRequestError(stage, f"http_{response.status_code}")
     raise AstraRequestError(stage, "unavailable")

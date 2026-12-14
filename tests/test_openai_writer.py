@@ -118,13 +118,38 @@ class AstraWriterTest(unittest.TestCase):
             ):
                 self.assertIsNone(revise_verified_note("{}", original, 0)[0])
 
-    def test_retry_count_once_but_never_repeat_a_generation_on_disconnect(self):
+    @patch("note_writer.openai_responses.time.sleep")
+    def test_count_backoff_excludes_rejected_reads_and_all_generation_requests(self, sleep):
+        url = "https://api.openai.com/v1/responses"
+        with (
+            patch.dict("os.environ", {"OPENAI_API_KEY": "mock", "OPENAI_ORG_ID": "org-funded"}),
+            patch("note_writer.openai_responses.requests.Session.post") as post,
+            requests.Session() as session,
+        ):
+            for endpoint, status in ((url, 503), (url + "/input_tokens", 429), (url + "/input_tokens", 403)):
+                post.reset_mock()
+                post.return_value.status_code = status
+                with self.assertRaises(AstraRequestError):
+                    _request(endpoint, {}, session=session)
+                post.assert_called_once()
+                sleep.assert_not_called()
+            post.reset_mock()
+            response = requests.Response()
+            response.status_code = 200
+            response._content = b'{"input_tokens":100}'
+            post.side_effect = [requests.exceptions.SSLError(), requests.Timeout(), response]
+            self.assertEqual(_request(url + "/input_tokens", {}, session=session), {"input_tokens": 100})
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], [2, 8])
+            self.assertEqual(post.call_count, 3)
+
+    @patch("note_writer.openai_responses.time.sleep")
+    def test_retry_count_but_never_repeat_a_generation_on_disconnect(self, _sleep):
         url = "https://api.openai.com/v1/responses"
         with (
             patch.dict("os.environ", {"OPENAI_API_KEY": "mock", "OPENAI_ORG_ID": "org-funded"}),
             patch("note_writer.openai_responses.requests.Session.post", side_effect=requests.Timeout("private text")) as post,
         ):
-            for endpoint, expected in ((url + "/input_tokens", 2), (url, 1)):
+            for endpoint, expected in ((url + "/input_tokens", 3), (url, 1)):
                 post.reset_mock()
                 with self.assertRaises(AstraRequestError) as error, requests.Session() as session:
                     _request(endpoint, {}, session=session)
