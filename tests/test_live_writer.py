@@ -346,6 +346,38 @@ class LiveWriterTest(unittest.TestCase):
             live_writer._poll(self.db, 100, 6, None, rolling=True, scoring=scoring, report_status=False)
             process.assert_not_called()
 
+    def test_delayed_evidence_search_waits_and_keeps_capacity_for_fresh_posts(self):
+        scoring = ScoringRun(datetime(2026, 12, 12, tzinfo=UTC).timestamp(), Path("unused.json"),
+                             model_backend="openai-verified")
+        now = scoring.starts_at + DAY_SECONDS
+        items = [candidate(str(i)) for i in range(6)]
+        for item in items:
+            item.note_request_suggestions = [{"suggestion": "Check the published record."}]
+        with self.db:
+            self.db.execute("INSERT INTO run VALUES (1)")
+            self.db.executemany("""
+                INSERT INTO posts(post_id,phase,model_backend,research_started,outcome,research_leads,claim_opinion_score)
+                VALUES (?, 'skipped','openai-verified',?,?,?,?)
+                """, [(str(i), now - delay, outcome,
+                       json.dumps(sorted(live_writer.research_lead_keys(items[i]))), score)
+                      for i, (delay, outcome, score) in enumerate([
+                          (7201, "no_verified_source", None), (7199, "no_verified_source", None),
+                          (601, "token_count_interrupted", None), (599, "token_count_interrupted", None),
+                          (7201, "research_error", None), (7201, "no_independent_corroboration", -0.1)])])
+        with (
+            patch.object(ScoringRun, "grant_hold", return_value=None),
+            patch("live_writer.time.time", return_value=now),
+            patch("live_writer._remaining_write_quota", return_value=10),
+            patch("live_writer.get_posts_eligible_for_notes", return_value=items),
+            patch("live_writer._process", return_value=False) as process,
+        ):
+            live_writer._poll(self.db, 100, 26, None, rolling=True, scoring=scoring, report_status=False)
+            process.assert_not_called()
+            for _ in range(3):
+                live_writer._poll(self.db, 100, 50, None, rolling=True, scoring=scoring, report_status=False)
+            self.assertEqual(process.call_count, 2)
+            self.assertEqual({c.args[1].post.post_id for c in process.call_args_list}, {"0", "2"})
+
     def test_new_research_lead_reopens_only_one_evidence_failure(self):
         scoring = ScoringRun(datetime(2026, 12, 12, tzinfo=UTC).timestamp(), Path("unused.json"))
         now = scoring.starts_at + DAY_SECONDS

@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlencode
 
+import astra_trial
 from cnapi.get_api_eligible_posts import get_posts_eligible_for_notes
 from cnapi.submit_note import submit_note
 from cnapi.xurl_util import interrupted_read_reason, run_xurl
@@ -37,11 +38,11 @@ _EVIDENCE_RETRY_ELIGIBILITY = """
     phase='skipped' AND note_id IS NULL
     AND outcome IN ('research_inconclusive', 'no_verified_source', 'no_independent_corroboration', 'token_count_interrupted')
     AND research_started IS NOT NULL AND previous_research_started IS NULL
+    AND submit_started IS NULL AND claim_opinion_score IS NULL
 """
 _ASTRA_RETRY_ELIGIBILITY = f"""
     {_EVIDENCE_RETRY_ELIGIBILITY}
     AND (model_backend IS NULL OR model_backend != 'openai-verified')
-    AND submit_started IS NULL AND claim_opinion_score IS NULL
 """
 _VIDEO_RETRY_ELIGIBILITY = f"{_EVIDENCE_RETRY_ELIGIBILITY} AND media_input='video_unavailable'"
 
@@ -278,6 +279,7 @@ def _process(db: sqlite3.Connection, item: PostWithContext, *, max_age_seconds: 
         _log("skipped", post_id=post_id, reason=reason, detail=result.refusal, error_type=category,
              research_seconds=elapsed, media_input=result.media_input)
         return False
+    trial_since = None
     if evaluate:
         # Review failures can leave the original draft available for diagnostics only.
         if result.draft_review not in ("kept", "revised") or result.evidence_count < 1:
@@ -289,6 +291,7 @@ def _process(db: sqlite3.Connection, item: PostWithContext, *, max_age_seconds: 
         if score is None:
             record("skipped", "claim_opinion_unavailable")
             return False
+        total = result.model_cost_ticks
         if score <= 0 and result.revision_context and result.model_cost_ticks is not None:
             # Reserve the full attempt until the additional usage has been reconciled.
             with db:
@@ -308,8 +311,34 @@ def _process(db: sqlite3.Connection, item: PostWithContext, *, max_age_seconds: 
             db.execute("UPDATE posts SET claim_opinion_score=? WHERE post_id=?", (score, post_id))
         _log("claim_opinion", post_id=post_id, score=score)
         if score <= 0:
-            record("skipped", "claim_opinion_nonpositive")
-            return False
+            trial_since = astra_trial.enabled_since()
+            if (trial_since is None or score < astra_trial.MIN_SCORE or total is None
+                    or not result.revision_context):
+                record("skipped", "claim_opinion_nonpositive")
+                return False
+            hold = astra_trial.candidate_hold(db, post_id, trial_since, time.time())
+            if not hold:
+                with db:
+                    db.execute("UPDATE posts SET model_cost_ticks=NULL WHERE post_id=?", (post_id,))
+                hold, cost = astra_trial.independently_review(result.revision_context, result.note.note_text, total)
+                with db:
+                    db.execute("UPDATE posts SET model_cost_ticks=? WHERE post_id=?", (cost, post_id))
+                _log("trial_review", post_id=post_id, decision=hold or "approved", total_cost_ticks=cost)
+            if not hold:
+                # A stale local rating must never authorize a new trial submission.
+                try:
+                    _sync_status(db)
+                    if _remaining_write_quota() < 1:
+                        hold = "trial_no_quota"
+                except (subprocess.SubprocessError, OSError, ValueError, RuntimeError):
+                    hold = "trial_status_unavailable"
+            if hold:
+                _log("trial_skipped", post_id=post_id, reason=hold)
+                with db:
+                    db.execute("UPDATE posts SET phase='skipped',outcome=? WHERE post_id=? AND phase='researching'",
+                               (hold, post_id))
+                return False
+            elapsed = round(time.monotonic() - start, 1)
     if not 0 <= _age(item) <= max_age_seconds:
         record("skipped", "aged_out")
         _log("aged_out", post_id=post_id)
@@ -319,9 +348,20 @@ def _process(db: sqlite3.Connection, item: PostWithContext, *, max_age_seconds: 
         return False
 
     with db:
+        db.execute("BEGIN IMMEDIATE")
+        now = time.time()
+        if trial_since is not None:
+            hold = astra_trial.candidate_hold(db, post_id, trial_since, now)
+            if hold:
+                db.execute("UPDATE posts SET phase='skipped', outcome=? WHERE post_id=? AND phase='researching'",
+                           (hold, post_id))
+                _log("trial_skipped", post_id=post_id, reason=hold)
+                return False
+        # Reserve before the network write. Even an ambiguous response consumes the trial slot.
         db.execute("""UPDATE posts SET phase='submitting', submit_started=?, research_seconds=?,
-                      evidence_count=?, media_input=? WHERE post_id=?""",
-                   (time.time(), elapsed, result.evidence_count, result.media_input, post_id))
+                      evidence_count=?, media_input=?, trial_started=? WHERE post_id=?""",
+                   (now, elapsed, result.evidence_count, result.media_input, now if trial_since is not None else None,
+                    post_id))
     try:
         response = submit_note(result.note, test_mode=False)
         note_id = str((response.get("data") or {}).get("id") or "")
@@ -334,7 +374,7 @@ def _process(db: sqlite3.Connection, item: PostWithContext, *, max_age_seconds: 
         return True
     with db:
         db.execute("UPDATE posts SET phase='submitted', note_id=?, outcome='submitted' WHERE post_id=?", (note_id, post_id))
-    _log("submitted", post_id=post_id, note_id=note_id, research_seconds=elapsed,
+    _log("submitted", post_id=post_id, note_id=note_id, trial=trial_since is not None, research_seconds=elapsed,
          evidence_count=result.evidence_count, media_input=result.media_input)
     return True
 
@@ -372,7 +412,9 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
                 week_count = weeks[week]["submitted"]
                 below_weekly_target = week_count < WEEKLY_TARGET
             if report_status:
-                _log("scoring_progress", hold=hold, **scoring.pace(db, now, weeks=weeks))
+                since = astra_trial.enabled_since()
+                trial = (astra_trial.trial_hold(db, since, now) or "ready") if since is not None else "off"
+                _log("scoring_progress", hold=hold, trial=trial, **scoring.pace(db, now, weeks=weeks))
         if hold:
             return
     researched, used, session = _usage(db, window_start=now - _DAY_SECONDS if rolling else None,
@@ -491,6 +533,25 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
         candidates = [item for item in requested if item.post.post_id not in phases]
         retry_with_preview = False
         requested_count = len(candidates)
+    delayed_count = 0
+    if (not candidates and below_weekly_target and scoring and scoring.model_backend == "openai-verified"
+            and research_limit - researched > 20):
+        # A primary record can become available after a breaking story. Never replay a write
+        # or a failed generation. Leave the last twenty research slots for other work.
+        delayed = dict(db.execute(f"""
+            SELECT post_id, research_leads FROM posts WHERE {_EVIDENCE_RETRY_ELIGIBILITY}
+              AND model_backend='openai-verified' AND research_leads IS NOT NULL
+              AND ((outcome='token_count_interrupted' AND research_started<=?)
+                   OR (outcome IN ('no_verified_source','no_independent_corroboration')
+                       AND research_started<=?))
+            """, (now - 10 * 60, now - 2 * 3600)))
+        candidates = [item for item in fresh + late + requested if item.post.post_id in delayed
+                      and _age(item) <= _ACTIVE_RESEARCH_SECONDS
+                      and (item.note_request_suggestions or item.suggested_source_links_with_counts
+                           or item.post.external_links or growth.get(item.post.post_id, 0) >= _LATE_MIN_IMPRESSIONS_PER_MINUTE)]
+        new_lead_retries = {item.post.post_id: delayed[item.post.post_id] for item in candidates}
+        retry_with_preview = False
+        delayed_count = len(candidates)
     x_slots = _remaining_write_quota() if scoring and candidates else None
     if x_slots == 0:
         if report_status:
@@ -498,6 +559,8 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
         return
     candidates.sort(key=lambda item: (late_age_limits.get(item.post.post_id, _FRESHNESS_SECONDS) <= _REQUESTED_RESEARCH_SECONDS,
                                       _priority(item, growth.get(item.post.post_id, 0))), reverse=True)
+    if delayed_count:
+        candidates = candidates[:1]
     attempts = 0
     for item in candidates:
         post_id = item.post.post_id
@@ -525,7 +588,8 @@ def _poll(db: sqlite3.Connection, size: int, research_limit: int, submission_lim
          high_demand_late_candidates=sum(late_age_limits[item.post.post_id] > _REQUESTED_RESEARCH_SECONDS
                                          for item in fallback),
          preview_retry_candidates=preview_count, requested_backlog_candidates=requested_count,
-         new_lead_retry_candidates=len(new_lead_retries), astra_retry_candidates=astra_retry_count,
+         new_lead_retry_candidates=len(new_lead_retries) - delayed_count, astra_retry_candidates=astra_retry_count,
+         delayed_evidence_candidates=delayed_count,
          checked=attempts, filtered=filtered,
          counts=counts, research_used=researched, research_limit=research_limit, publication_slots_used=used,
          session_research=session if research_total else None,
@@ -550,7 +614,7 @@ def _initialize(db: sqlite3.Connection) -> None:
         db.execute("BEGIN IMMEDIATE")
         columns = {row[1] for row in db.execute("PRAGMA table_info(posts)")}
         for column, data_type in (
-            ("submit_started", "REAL"), ("outcome", "TEXT"), ("research_seconds", "REAL"),
+            ("submit_started", "REAL"), ("trial_started", "REAL"), ("outcome", "TEXT"), ("research_seconds", "REAL"),
             ("evidence_count", "INTEGER"), ("media_input", "TEXT"), ("claim_opinion_score", "REAL"),
             ("model_cost_ticks", "INTEGER"), ("previous_research_started", "REAL"), ("previous_model_cost_ticks", "INTEGER"),
             ("research_leads", "TEXT"),
