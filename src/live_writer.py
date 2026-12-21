@@ -166,6 +166,22 @@ def _submission_problem(error: Exception) -> dict:
     title = str(response.get("title", ""))
     if re.fullmatch(r"[A-Za-z0-9 .'-]{1,100}", title):
         result["api_title"] = title
+    status = response.get("status")
+    if type(status) is int and 400 <= status <= 599:
+        result["http_status"] = status
+    # X can use the same Forbidden title for several outcomes. Retain
+    # coarse diagnostic signals only, never a detail string or note body.
+    detail = response.get("detail")
+    if isinstance(detail, str) and (status == 403 or title == "Forbidden"):
+        for category, pattern in (
+            ("quota", r"\b(quota|rate limit|daily limit)\b"),
+            ("duplicate", r"\b(duplicate|already (?:submitted|written|proposed))\b"),
+            ("post_eligibility", r"\b(post|tweet)\b.{0,60}\b(ineligible|not eligible|deleted|unavailable)\b"),
+            ("permission", r"\b(permission|permissions|scope|not authorized)\b"),
+        ):
+            if re.search(pattern, detail, re.IGNORECASE):
+                result["forbidden_hint"] = category
+                break
     errors = response.get("errors")
     if isinstance(errors, list):
         fields = {field for entry in errors

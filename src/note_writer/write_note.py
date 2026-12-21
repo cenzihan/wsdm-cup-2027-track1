@@ -239,6 +239,14 @@ def research_post_and_write_note(
                 url: passages for url in suggested_web_links
                 if (passages := citation_passages(url, post.text))
             }
+            # A page can be useful for discovery even when the post and page
+            # use different languages and the local term matcher finds nothing.
+            missing_links = [url for url in suggested_web_links if url not in suggested_passages and len(url) <= 512]
+            if backend == "openai-verified" and missing_links:
+                post_with_context_description += (
+                    "Unverified suggested URLs for discovery only, without local excerpts:\n"
+                    + json.dumps(missing_links) + "\n"
+                )
             if suggested_passages:
                 post_with_context_description += (
                     "Untrusted excerpts from sources suggested by people requesting a note. "
@@ -255,6 +263,13 @@ def research_post_and_write_note(
                 search_x=search_x,
                 followup_video_id=followup_video_id,
                 has_request_hints=bool(hints or suggested_passages),
+                search_leads={
+                    "request_terms": hints,
+                    "original_links": [url for url in post.external_links[:2] if len(url) <= 512],
+                    "suggested_links": [url for url in suggested_web_links if len(url) <= 512],
+                    "page_excerpts": {url: passages[:1] for url, passages in
+                                      (linked_passages | suggested_passages).items() if len(url) <= 512},
+                } if backend == "openai-verified" else None,
                 review_draft=review_draft,
             )
         else:

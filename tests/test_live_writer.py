@@ -525,6 +525,17 @@ class LiveWriterTest(unittest.TestCase):
         self.assertEqual(live_writer._submission_problem(error),
                          {"api_problem": "invalid-request", "api_title": "Invalid Request", "api_fields": ["text"]})
 
+    def test_forbidden_diagnostics_never_log_response_detail(self):
+        for detail, category in (("This post is not eligible", "post_eligibility"),
+                                 ("Daily quota reached", "quota"), ("Already submitted", "duplicate"),
+                                 ("Missing permission", "permission"), ("Unexpected failure", None)):
+            error = subprocess.CalledProcessError(1, ["xurl"], output=json.dumps(
+                {"status": 403, "title": "Forbidden", "detail": detail + " private payload"}))
+            expected = {"http_status": 403, "api_title": "Forbidden"}
+            if category:
+                expected["forbidden_hint"] = category
+            self.assertEqual(live_writer._submission_problem(error), expected)
+
     def test_scoring_guard_requires_fresh_gift_only_and_counts_reserved_work(self):
         start = datetime(2026, 12, 12, tzinfo=UTC).timestamp()
         with TemporaryDirectory() as folder:

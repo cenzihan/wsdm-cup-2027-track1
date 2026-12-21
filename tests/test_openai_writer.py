@@ -24,6 +24,57 @@ def response(result: dict, *, searched: bool = False) -> dict:
 
 
 class AstraWriterTest(unittest.TestCase):
+    def test_followup_uses_request_leads_only_for_search_and_checks_the_new_record(self):
+        claim = "The registration deadline is June 5."
+        post = PostWithContext(post=Post(post_id="100", author_id="1", text=claim,
+                                         created_at=datetime.now(UTC), media=[]))
+        hint = "Calendar bulletin ABC-907"
+        suggested = "https://example.edu/bulletin"
+        linked = "https://example.org/notice"
+        linked_excerpt = "Consult the current university calendar to confirm the deadline."
+        post.post.external_links = [linked]
+        post.note_request_suggestions = [{"suggestion": hint}]
+        post.suggested_source_links_with_counts = [{"url": suggested, "count": 3}]
+        record = "https://example.edu/calendar"
+        excerpt = "Registration closes on July 5 at 11:59 p.m. local time."
+        first = {"decision": "NOT ENOUGH EVIDENCE", "claim": claim, "misleading_tag": "factual_error",
+                 "sources": []}
+        found = {"sources": [{"url": record, "excerpt": excerpt, "kind": "primary", "publisher": "Registrar",
+                              "source_date": None, "basis": "Official registration deadline", "passage_number": None}]}
+        draft = {"verdict": "MATERIAL CORRECTION", "note_text": "Registration closes July 5."}
+        for searched, verified in ((True, True), (False, True), (True, False)):
+            with (
+                self.subTest(searched=searched, verified=verified),
+                patch.dict("os.environ", {"NOTE_WRITER_BACKEND": "openai-verified"}),
+                patch("note_writer.write_note.citation_passages", side_effect=[[linked_excerpt], []]),
+                patch.object(AstraResearch, "run", side_effect=[
+                    (json.dumps(first), 100, True), (json.dumps(found), 200, searched),
+                    (json.dumps(draft), 50, False), (json.dumps(draft), 50, False),
+                ]) as api,
+                patch("note_writer.verified_writer.verify_quotation", return_value=record if verified else None) as verify,
+                patch("note_writer.verified_writer.returns_http_200", return_value=True),
+            ):
+                result = research_post_and_write_note(post, review_draft=True)
+                initial, followup, *edits = api.call_args_list
+                self.assertIn(suggested, initial.args[0])
+                self.assertTrue(followup.kwargs["require_web_search"])
+                for term in (hint, linked, linked_excerpt, suggested):
+                    self.assertIn(term, followup.args[0])
+                    for edit in edits:
+                        self.assertNotIn(term, edit.args[0])
+                if searched:
+                    verify.assert_called_once_with(record, excerpt, rejections={})
+                else:
+                    verify.assert_not_called()
+                if searched and verified:
+                    self.assertEqual(len(edits), 2)
+                    self.assertEqual(result.note.note_text, draft["note_text"] + "\n" + record)
+                    self.assertEqual(result.draft_review, "kept")
+                else:
+                    self.assertEqual(edits, [])
+                    self.assertIsNone(result.note)
+                    self.assertEqual(result.model_cost_ticks, 300)
+
     def test_astra_uses_the_grant_organization_for_counting_and_generation(self):
         with (
             patch.dict("os.environ", {"OPENAI_API_KEY": "mock", "OPENAI_ORG_ID": "org-funded"}),
